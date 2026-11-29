@@ -23,5 +23,8 @@
     "mini-css-extract-plugin": "2.10.2",
     "webpack": "5.111.1",
     "webpack-cli": "7.2.3"
+  },
+  "overrides": {
+    "minimizer-webpack-plugin": "^5.14.1"
   }
 }
