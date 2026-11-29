@@ -183,6 +183,17 @@ class ExcalidrawJsBridge private constructor(
     }
 
     /**
+     * Injects a JS call to `window.__excalidrawZoomBy__` to zoom the canvas by the
+     * multiplicative [scale] around the point ([x], [y]) in the browser's coordinate space.
+     *
+     * A03: [scale], [x], [y] are plain numeric primitives — no untrusted data, no eval.
+     * After [dispose] this is a no-op.
+     */
+    fun zoomBy(scale: Double, x: Int, y: Int) {
+        callJsFunction(ZOOM_FN, scale, x, y)
+    }
+
+    /**
      * Injects a JS call to `window.__excalidrawAddLibrary__` with a JSON array of
      * Excalidraw library items (parsed/normalised by the Kotlin side from a fetched
      * `.excalidrawlib`). The JS side merges them via excalidrawAPI.updateLibrary.
@@ -686,6 +697,15 @@ class ExcalidrawJsBridge private constructor(
         const val THEME_FN: String = "__excalidrawSetTheme__"
 
         /**
+         * The stable JS window-function name called by [zoomBy].
+         *
+         * Single source of truth for the Kotlin→JS zoom-by channel. The JS bundle
+         * (index.jsx) must expose this function on `window` so the Kotlin side can
+         * trigger a canvas zoom with the given multiplicative factor and zoom point.
+         */
+        const val ZOOM_FN: String = "__excalidrawZoomBy__"
+
+        /**
          * The stable JS window-function name called by [requestExport].
          *
          * Single source of truth for the Kotlin→JS export-trigger channel.
@@ -834,7 +854,7 @@ class ExcalidrawJsBridge private constructor(
             val injector: (String) -> Unit = { jsCode ->
                 // A03: jsCode is produced exclusively by [loadScene] via Gson
                 // serialisation — it never contains untrusted/user data in executable form.
-                browser.cefBrowser.executeJavaScript(jsCode, browser.cefBrowser.url ?: "", 0)
+                browser.getCefBrowser().executeJavaScript(jsCode, browser.getCefBrowser().url ?: "", 0)
             }
 
             val bridge = ExcalidrawJsBridge(

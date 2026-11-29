@@ -141,6 +141,9 @@ dependencies {
         } else {
             webstorm(providers.gradleProperty("platformVersion").get())
         }
+        // JCEF is provided by the bundled Web Browser (JCEF) plugin since 2026.2; without
+        // this dependency the org.cef.* classes are missing from the compile classpath.
+        bundledPlugin("com.intellij.modules.jcef")
     }
 
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")

@@ -218,6 +218,7 @@ class ExcalidrawFileEditor private constructor(
             )
 
             bridge.registerSceneChangeHandler(editor::onSceneChanged)
+            jcefHost.onZoom = { scale, at -> bridge.zoomBy(scale, at.x, at.y) }
             Disposer.register(editor, jcefHost)
             Disposer.register(editor, bridge)
             // Register the ThemeController as a child-Disposable of this editor so the

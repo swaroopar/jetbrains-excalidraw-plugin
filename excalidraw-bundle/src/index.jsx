@@ -149,6 +149,49 @@ function App() {
     };
 
     /**
+     * window.__excalidrawZoomBy__(factor, atX, atY) — Kotlin→JS zoom-by channel.
+     *
+     * factor (number): multiplicative zoom factor (e.g. 1.1 = 10% larger, 0.9 = 10% smaller).
+     * atX, atY (number): the zoom point in the browser's coordinate space (the cursor
+     * position within the page). Falls back to the canvas center when not provided.
+     *
+     * Zooms the canvas around the given point, using Excalidraw's own zoom-around-point
+     * formula (the same one the zoom-in/out actions and ctrl+wheel use) so the cursor
+     * point stays stable across the zoom. The zoom value is clamped to Excalidraw's own
+     * range (MIN_ZOOM = 0.1, MAX_ZOOM = 30).
+     *
+     * Security (A03): factor/atX/atY are plain numbers — no untrusted data, no eval.
+     */
+    window.__excalidrawZoomBy__ = function (factor, atX, atY) {
+      var api = excalidrawAPIRef.current;
+      if (!api || typeof factor !== "number" || !isFinite(factor) || factor <= 0) {
+        return;
+      }
+      var state = api.getAppState();
+      var currentZoom = state.zoom ? state.zoom.value : 1;
+      var newZoom = Math.max(0.1, Math.min(30, currentZoom * factor));
+      if (newZoom === currentZoom) {
+        return;
+      }
+      var offX = state.offsetLeft || 0;
+      var offY = state.offsetTop || 0;
+      var vw = state.width || 0;
+      var vh = state.height || 0;
+      var px = (typeof atX === "number" && isFinite(atX)) ? atX : vw / 2;
+      var py = (typeof atY === "number" && isFinite(atY)) ? atY : vh / 2;
+      var viewportX = px + offX;
+      var viewportY = py + offY;
+      var n = viewportX - offX;
+      var i = viewportY - offY;
+      var a = currentZoom;
+      var newScrollX = state.scrollX + (n - n / a) + (-(n - n / newZoom));
+      var newScrollY = state.scrollY + (i - i / a) + (-(i - i / newZoom));
+      api.updateScene({
+        appState: { scrollX: newScrollX, scrollY: newScrollY, zoom: { value: newZoom } },
+      });
+    };
+
+    /**
      * window.__excalidrawLoadScene__(json) — Kotlin->JS channel that loads a
      * persisted .excalidraw scene (elements + appState + files) into the canvas.
      *

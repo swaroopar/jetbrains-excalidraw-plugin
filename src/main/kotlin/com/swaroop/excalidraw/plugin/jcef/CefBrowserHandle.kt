@@ -71,12 +71,12 @@ internal class JBCefBrowserHandle(private val browser: JBCefBrowser) : CefBrowse
                     loadErrorCallback(frame?.isMain == true, failedUrl)
                 }
             },
-            browser.cefBrowser
+            browser.getCefBrowser()
         )
     }
 
     override fun loadUrl(url: String) {
-        browser.cefBrowser.loadURL(url)
+        browser.getCefBrowser().loadURL(url)
     }
 
     override fun dispose() {
