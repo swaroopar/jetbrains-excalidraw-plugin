@@ -75,7 +75,7 @@ internal class LibraryBrowserDialog(
                     return true
                 }
             },
-            browser.cefBrowser,
+            browser.getCefBrowser(),
         )
         // Primary: onAddressChange carries the full URL incl. the #hash, which is where
         // the library site puts addLibrary= (useHash=true).
@@ -85,7 +85,7 @@ internal class LibraryBrowserDialog(
                     if (url != null && url.contains("addLibrary=")) completeWith(url)
                 }
             },
-            browser.cefBrowser,
+            browser.getCefBrowser(),
         )
         // Secondary: if the return arrives as a full navigation whose request URL already
         // contains addLibrary=, cancel it (avoids briefly showing the dead referrer page).
@@ -106,7 +106,7 @@ internal class LibraryBrowserDialog(
                     return false
                 }
             },
-            browser.cefBrowser,
+            browser.getCefBrowser(),
         )
     }
 

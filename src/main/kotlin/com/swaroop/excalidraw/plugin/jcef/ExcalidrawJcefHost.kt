@@ -20,6 +20,7 @@ import org.cef.browser.CefFrame
 import org.cef.callback.CefSchemeRegistrar
 import org.cef.handler.CefLifeSpanHandlerAdapter
 import org.cef.network.CefRequest
+import java.awt.Point
 import java.awt.Toolkit
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
@@ -174,6 +175,7 @@ class ExcalidrawJcefHost private constructor(
             host.registerLoadLifecycle()
             host.registerLifeSpanHandler()
             host.releaseEditShortcutsToCanvas()
+            host.createZoomViewport()
             // Diagnostics: launch with -Dexcalidraw.devtools=true (Help > Edit Custom VM
             // Options) to open the JCEF DevTools window and inspect the browser console /
             // network for a blank-canvas issue. Off by default.
@@ -235,6 +237,17 @@ class ExcalidrawJcefHost private constructor(
      */
     var onBrowseLibraries: ((String) -> Unit)? = null
 
+    var onZoom: ((scale: Double, at: Point) -> Unit)? = null
+
+    private var zoomViewport: ExcalidrawZoomableViewport? = null
+
+    private fun createZoomViewport() {
+        val browserComponent = browser?.component ?: return
+        zoomViewport = ExcalidrawZoomableViewport(browserComponent) { scale, at ->
+            onZoom?.invoke(scale, at)
+        }
+    }
+
     /**
      * Routes pop-up windows (and other new-window navigations) to the user's default
      * external browser instead of silently dropping them.
@@ -277,7 +290,7 @@ class ExcalidrawJcefHost private constructor(
                     return true
                 }
             },
-            browser.cefBrowser
+            browser.getCefBrowser()
         )
     }
 
@@ -364,7 +377,7 @@ class ExcalidrawJcefHost private constructor(
      * injectable content, not string-built from untrusted data.
      */
     private fun forwardShortcutToCanvas(shortcut: MacEditShortcut) {
-        val cefBrowser = browser?.cefBrowser ?: return
+        val cefBrowser = browser?.getCefBrowser() ?: return
         val nativeCommand = shortcut.nativeCommand
         if (nativeCommand != null) {
             val frame = cefBrowser.focusedFrame ?: cefBrowser.mainFrame ?: return
@@ -499,7 +512,7 @@ class ExcalidrawJcefHost private constructor(
      * Not callable in test mode (browser is null).
      */
     val component: JComponent
-        get() = browser?.component
+        get() = zoomViewport ?: browser?.component
             ?: error("ExcalidrawJcefHost.component is not available in test mode")
 
     /**
@@ -513,6 +526,7 @@ class ExcalidrawJcefHost private constructor(
     override fun dispose() {
         disposed = true
         loadEndListeners.clear()
+        zoomViewport = null
         browserHandle.dispose()
     }
 
