@@ -51,7 +51,17 @@ class PngSceneDocument(
     /** Newest save waiting for the in-flight one. Guarded by [saveLock]. */
     private var queued: PendingSave? = null
 
+    /**
+     * Bumped by every [load]. A save started before a reload renders the old canvas, so
+     * its result must not overwrite the reloaded file (specs/tla/ExternalChange.tla).
+     */
+    @Volatile
+    private var loadGeneration: Int = 0
+
     override fun load(file: VirtualFile, bridge: ExcalidrawJsBridge, onResult: (SceneLoadResult) -> Unit) {
+        loadGeneration++
+        val superseded = synchronized(saveLock) { queued.also { queued = null } }
+        superseded?.onResult?.invoke(SceneSaveResult.Skipped)
         val application = ApplicationManager.getApplication()
         val bytes: ByteArray = if (application != null) {
             ReadAction.nonBlocking<ByteArray> { file.contentsToByteArray() }.executeSynchronously()
@@ -116,9 +126,12 @@ class PngSceneDocument(
     }
 
     private fun startExport(request: PendingSave) {
+        val generation = loadGeneration
         request.bridge.exportPngScene(request.scene.toCanonicalJson(), pngScale()) { msg ->
             // Delivered on the EDT by the bridge.
-            if (msg.error != null) {
+            if (generation != loadGeneration) {
+                request.onResult(SceneSaveResult.Skipped)
+            } else if (msg.error != null) {
                 request.onResult(SceneSaveResult.Failed(msg.error))
             } else if (msg.base64Png != null) {
                 persistenceService.writePngScene(request.file, msg.base64Png)

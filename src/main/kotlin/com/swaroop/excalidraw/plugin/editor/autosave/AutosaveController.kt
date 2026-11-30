@@ -108,6 +108,21 @@ class AutosaveController(
     }
 
     /**
+     * Forgets the loaded scene before the file is reloaded into the canvas: drops a
+     * pending write (the stale canvas must not overwrite the new file content), clears
+     * the baseline and the modified flag, and stops processing events until the reload
+     * arms the controller again via [arm]/[awaitEcho] (specs/tla/ExternalChange.tla).
+     */
+    fun reset() {
+        scheduler.cancel()
+        writePending = false
+        ready = false
+        currentScene = null
+        baselineKey = null
+        setModified(false)
+    }
+
+    /**
      * Flushes a pending debounced write immediately (so closing the editor within the
      * debounce window does not lose the last edit), then cancels the scheduler; further
      * [onSceneChanged]/writes become no-ops. Idempotent.

@@ -243,4 +243,20 @@ class PngSceneDocumentTest {
         assertEquals("UE5HMw==", persistence.lastWrittenBase64)
         assertEquals(2, persistence.writePngSceneCallCount)
     }
+
+    @Test
+    fun `a save still rendering when the file is reloaded is not written`() {
+        val capturedJs = mutableListOf<String>()
+        val persistence = RecordingPersistenceService()
+        val (document, bridge, file) = extractedDocument(capturedJs, persistence)
+        val results = mutableListOf<SceneSaveResult>()
+
+        document.save(file, sceneWith("stale"), bridge) { results.add(it) }
+        document.load(file, bridge) { }   // file changed outside the editor -> reload
+        bridge.simulatePngExported("""{"type":"pngExported","base64Png":"U1RBTEU="}""")
+
+        assertEquals(0, persistence.writePngSceneCallCount,
+            "a render of the old canvas must not overwrite the reloaded file (specs/tla/ExternalChange.tla)")
+        assertEquals(listOf<SceneSaveResult>(SceneSaveResult.Skipped), results)
+    }
 }

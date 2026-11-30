@@ -24,8 +24,13 @@ import com.intellij.openapi.vfs.VirtualFileSystem
  */
 class StubVirtualFile(
     private val name: String,
-    private val content: ByteArray
+    private var content: ByteArray
 ) : VirtualFile() {
+
+    /** Replaces the file content, as a change made outside the editor would. */
+    fun replaceContent(bytes: ByteArray) {
+        content = bytes
+    }
 
     /**
      * Accumulates byte arrays written via [getOutputStream] and flushed at
