@@ -91,4 +91,30 @@ class ExcalidrawSettingsConfigurableTest {
         assertFalse(configurable.isModified(),
             "isModified() must be false after reset() discards unsaved UI changes")
     }
+
+    @Test
+    fun `changing png scale marks the panel modified and apply saves it`() {
+        val settings = ExcalidrawExtensionSettings()
+        val configurable = ExcalidrawSettingsConfigurable.createForTest(settings)
+        configurable.reset()
+
+        configurable.setPngScaleInModel(2)
+        assertTrue(configurable.isModified(), "a new PNG scale must mark the panel modified")
+
+        configurable.apply()
+        assertEquals(2, settings.getPngExportScale())
+        assertFalse(configurable.isModified())
+    }
+
+    @Test
+    fun `applying an extension change keeps the saved png scale`() {
+        val settings = ExcalidrawExtensionSettings()
+        settings.setPngExportScale(3)
+        val configurable = ExcalidrawSettingsConfigurable.createForTest(settings)
+        configurable.reset()
+
+        configurable.addToModel(".foo")
+        configurable.apply()
+        assertEquals(3, settings.getPngExportScale(), "apply must not reset the PNG scale")
+    }
 }

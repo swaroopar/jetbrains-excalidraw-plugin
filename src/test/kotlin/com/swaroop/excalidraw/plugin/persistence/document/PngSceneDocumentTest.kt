@@ -153,4 +153,23 @@ class PngSceneDocumentTest {
         assertEquals(0, fakePersistence.writePngSceneCallCount)
         assertEquals(SceneSaveResult.Failed("Export failed"), result)
     }
+
+    @Test
+    fun `save renders the png at the configured scale`() {
+        val capturedJs = mutableListOf<String>()
+        val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> capturedJs.add(js) })
+        val file = StubVirtualFile("scene.excalidraw.png", stubPngBytes)
+        val document = PngSceneDocument(RecordingPersistenceService(), pngScale = { 3 })
+
+        document.load(file, bridge) { }
+        bridge.simulatePngExtracted(
+            """{"type":"pngExtracted","sceneJson":${Gson().toJson(
+                """{"type":"excalidraw","elements":[],"appState":{}}"""
+            )}}"""
+        )
+        document.save(file, Scene("excalidraw", 2, null, JsonArray(), JsonObject(), null), bridge) { }
+
+        val exportCall = capturedJs.last { it.contains("__excalidrawExportPng__") }
+        assertTrue(exportCall.endsWith(", 3);"), "PNG export must use the configured scale: $exportCall")
+    }
 }

@@ -7,6 +7,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.swaroop.excalidraw.plugin.bridge.ExcalidrawJsBridge
 import com.swaroop.excalidraw.plugin.persistence.ScenePersistence
 import com.swaroop.excalidraw.plugin.persistence.Scene
+import com.swaroop.excalidraw.plugin.settings.ExcalidrawExtensionSettings
 
 /**
  * [SceneDocument] adapter for scene-embedded `.excalidraw.png` files.
@@ -19,7 +20,12 @@ import com.swaroop.excalidraw.plugin.persistence.Scene
  * that point would overwrite the file with canvas state unrelated to it.
  */
 class PngSceneDocument(
-    private val persistenceService: ScenePersistence
+    private val persistenceService: ScenePersistence,
+    // Read on every save so a settings change applies without reopening the file.
+    private val pngScale: () -> Int = {
+        ExcalidrawExtensionSettings.getInstance()?.getPngExportScale()
+            ?: ExcalidrawExtensionSettings.DEFAULT_PNG_SCALE
+    }
 ) : SceneDocument {
 
     @Volatile
@@ -93,7 +99,7 @@ class PngSceneDocument(
             }
         }
 
-        bridge.requestPngExport(scene.toCanonicalJson())
+        bridge.requestPngExport(scene.toCanonicalJson(), pngScale())
     }
 
     companion object {
