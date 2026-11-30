@@ -133,10 +133,13 @@ class AutosaveController(
     private fun runWrite() {
         writePending = false
         val scene = currentScene ?: return
+        val writtenKey = scene.contentKey()
         write(scene) { result ->
             if (disposed) return@write
             when (result) {
-                SceneSaveResult.Saved -> setModified(false)
+                // Only clear the flag if no newer edit arrived while an async save
+                // (PNG re-export) was in flight (specs/tla/PngAutosave.tla, ModifiedHonest).
+                SceneSaveResult.Saved -> if (writtenKey == baselineKey) setModified(false)
                 is SceneSaveResult.Failed ->
                     LOG.warn("AutosaveController: save failed: ${result.message}")
                 SceneSaveResult.Skipped -> { /* expected, silent no-op */ }

@@ -255,4 +255,31 @@ class AutosaveControllerTest {
 
         assertEquals(0, h.writeCallCount)
     }
+    // -------------------------------------------------------------------------
+    // Async save finishing after a newer edit (specs/tla/PngAutosave.tla, ModifiedHonest)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a save of an older scene does not clear modified while a newer edit is unsaved`() {
+        val scheduler = ManualScheduler()
+        val pendingResults = mutableListOf<(SceneSaveResult) -> Unit>()
+        val controller = AutosaveController(
+            scheduler = scheduler,
+            debounceMs = 500L,
+            onModifiedChanged = { },
+            write = { _, onResult -> pendingResults.add(onResult) }   // async, like PNG
+        )
+        controller.arm(sceneOf())
+        controller.onSceneChanged(sceneOf("a"))
+        scheduler.flush()                         // save of "a" starts, result pending
+        controller.onSceneChanged(sceneOf("a", "b"))  // newer edit before the result
+
+        pendingResults.removeAt(0)(SceneSaveResult.Saved)
+
+        assertTrue(controller.isModified, "the file is behind the canvas, so it is still modified")
+
+        scheduler.flush()                         // save of "a","b"
+        pendingResults.removeAt(0)(SceneSaveResult.Saved)
+        assertFalse(controller.isModified)
+    }
 }
