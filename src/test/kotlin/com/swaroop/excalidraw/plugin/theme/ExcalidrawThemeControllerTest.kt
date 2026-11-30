@@ -234,6 +234,7 @@ class ExcalidrawThemeControllerTest {
 
         // Trigger the loadEnd callback (simulates JCEF page-load complete)
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // AFTER loadEnd: exactly one __excalidrawSetTheme__ call must be present
         assertTrue(
             injectedJs.any { it.contains("__excalidrawSetTheme__") },
@@ -281,6 +282,7 @@ class ExcalidrawThemeControllerTest {
         )
 
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         val loadSceneIdx = injectedJs.indexOfFirst { it.contains("__excalidrawLoadScene__") }
         val themeIdx = injectedJs.indexOfFirst { it.contains("__excalidrawSetTheme__") }
 
@@ -334,6 +336,7 @@ class ExcalidrawThemeControllerTest {
 
         // Trigger loadEnd so pushCurrentTheme() is called (sets ready=true)
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // Record injection count after loadEnd
         val countAfterLoadEnd = injectedJs.size
 

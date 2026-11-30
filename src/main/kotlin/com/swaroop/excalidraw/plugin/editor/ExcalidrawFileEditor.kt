@@ -433,45 +433,65 @@ class ExcalidrawFileEditor private constructor(
         jcefHost.addLoadEndListener {
             // AD-05: JCEF fires onLoadEnd on a JCEF-internal thread.
             // Route to EDT via invokeLater before touching VFS or UI.
-            val work: () -> Unit = {
-                // AD-04/AD-05: [document] owns the format-specific load protocol (plain
-                // JSON vs scene-embedded PNG, see SceneDocument); this call may complete
-                // synchronously (JSON) or after a bridge round-trip (PNG extraction).
-                var failed = false
-                document.load(file, bridge) { result ->
-                    when (result) {
-                        is SceneLoadResult.LoadedAndBaselined -> autosave.arm(result.scene)
-                        SceneLoadResult.LoadedAwaitingEcho -> {
-                            // The canvas will fire its own render/onChange echo once mounted;
-                            // that first onSceneChanged call establishes the baseline instead
-                            // (see the `baseline == null` branch there).
-                            autosave.awaitEcho()
-                        }
-                        is SceneLoadResult.Failed -> {
-                            // AD-03: invoke the notifier hook, do NOT write VirtualFile.
-                            // A09: only the human-readable message is surfaced — no stack trace.
-                            LOG.warn("ExcalidrawFileEditor: load error for '${file.path}': ${result.message}")
-                            notifier(result.message)
-                            failed = true
-                        }
+            runOnEdtOrNow {
+                // loadEnd only means "document loaded"; React mounts the app and defines
+                // window.__excalidraw*__ asynchronously after that. Wait for the page's
+                // ready message before pushing anything (specs/tla/LoadRace.tla). The probe
+                // covers a page that became ready before the return channel existed.
+                bridge.installReturnChannel()
+                bridge.onPageReady {
+                    if (!pageLoadStarted) {
+                        pageLoadStarted = true
+                        loadIntoReadyPage()
                     }
                 }
-                // AC-E4-01 timing: push the initial theme (and restore the library) right
-                // after triggering the load — for a synchronous format this runs after the
-                // callback above already fired; for an async format (PNG) it runs before the
-                // round-trip completes, matching __excalidrawSetTheme__'s availability once
-                // the page has rendered either way. Skipped entirely on a (synchronous) load
-                // failure, since nothing was pushed to the canvas to theme.
-                if (!failed) {
-                    themeController?.pushCurrentTheme()
-                    restorePersistedLibrary()
-                }
-                // Any other (unexpected) exception propagates to the EDT exception handler
-                // and surfaces as an IDE error dialog — intentional (A09: don't swallow unknowns).
+                bridge.installReadyProbe()
             }
-
-            runOnEdtOrNow(work)
         }
+    }
+
+    /** Set (on the EDT) once the first ready message started the load. */
+    private var pageLoadStarted: Boolean = false
+
+    /**
+     * Pushes the file's scene (format-specific, via [document]), the theme and the
+     * persisted library into the page. Runs once, on the EDT, after the page is ready.
+     */
+    private fun loadIntoReadyPage() {
+        // AD-04/AD-05: [document] owns the format-specific load protocol (plain
+        // JSON vs scene-embedded PNG, see SceneDocument); this call may complete
+        // synchronously (JSON) or after a bridge round-trip (PNG extraction).
+        var failed = false
+        document.load(file, bridge) { result ->
+            when (result) {
+                is SceneLoadResult.LoadedAndBaselined -> autosave.arm(result.scene)
+                SceneLoadResult.LoadedAwaitingEcho -> {
+                    // The canvas will fire its own render/onChange echo once mounted;
+                    // that first onSceneChanged call establishes the baseline instead
+                    // (see the `baseline == null` branch there).
+                    autosave.awaitEcho()
+                }
+                is SceneLoadResult.Failed -> {
+                    // AD-03: invoke the notifier hook, do NOT write VirtualFile.
+                    // A09: only the human-readable message is surfaced — no stack trace.
+                    LOG.warn("ExcalidrawFileEditor: load error for '${file.path}': ${result.message}")
+                    notifier(result.message)
+                    failed = true
+                }
+            }
+        }
+        // AC-E4-01 timing: push the initial theme (and restore the library) right
+        // after triggering the load — for a synchronous format this runs after the
+        // callback above already fired; for an async format (PNG) it runs before the
+        // round-trip completes, matching __excalidrawSetTheme__'s availability once
+        // the page has rendered either way. Skipped entirely on a (synchronous) load
+        // failure, since nothing was pushed to the canvas to theme.
+        if (!failed) {
+            themeController?.pushCurrentTheme()
+            restorePersistedLibrary()
+        }
+        // Any other (unexpected) exception propagates to the EDT exception handler
+        // and surfaces as an IDE error dialog — intentional (A09: don't swallow unknowns).
     }
 
     // -------------------------------------------------------------------------

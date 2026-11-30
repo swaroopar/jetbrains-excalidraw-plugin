@@ -115,6 +115,7 @@ class PngEditorIntegrationTest {
 
         // Simulate the JCEF loadEnd event — triggers the PNG async path
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         assertTrue(
             capturedJs.any { "__excalidrawLoadPng__" in it },
             "After loadEnd on .excalidraw.png, capturedJs must contain '__excalidrawLoadPng__'. " +
@@ -178,6 +179,7 @@ class PngEditorIntegrationTest {
         // controller and seeds the baseline, so the empty-elements edit below counts as
         // a real change.
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         bridge.simulatePngExtracted(
             """{"type":"pngExtracted","sceneJson":${com.google.gson.Gson().toJson(
                 """{"type":"excalidraw","elements":[{"type":"__baseline__"}],"appState":{}}"""
@@ -256,6 +258,7 @@ class PngEditorIntegrationTest {
 
         // Simulate the JCEF loadEnd event
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // Simulate PNG extraction failure — no embedded Excalidraw scene
         bridge.simulatePngExtracted(
             """{"type":"pngExtracted","error":"No Excalidraw scene found in PNG"}"""

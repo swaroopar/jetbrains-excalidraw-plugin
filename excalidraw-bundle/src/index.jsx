@@ -114,8 +114,12 @@ var VALID_EXPORT_FORMATS = ["svg", "png"];
  * - The export function validates format against VALID_EXPORT_FORMATS (A03: whitelist).
  * - No eval(), no Function(code), no string interpolation for code execution.
  *
- * The functions are available on window before the Kotlin loadEnd callback fires,
- * because React commits and runs effects synchronously relative to the mount.
+ * JCEF's loadEnd does NOT guarantee these functions exist: createRoot().render() is
+ * scheduled, so React may mount after loadEnd. Once both the functions and the
+ * Excalidraw API exist, the page sets window.__excalidrawPageReady__ and posts
+ * { type: "ready" }; Kotlin waits for that before pushing the scene, PNG extraction
+ * or theme (specs/tla/LoadRace.tla). If the return channel was not installed yet,
+ * Kotlin's ready probe (ExcalidrawJsBridge.installReadyProbe) asks again.
  */
 function App() {
   var themeState = React.useState(initialTheme);
@@ -127,6 +131,16 @@ function App() {
    * Used by window.__excalidrawExport__ to access scene elements, app state, and files.
    */
   var excalidrawAPIRef = React.useRef(null);
+  var functionsDefinedRef = React.useRef(false);
+
+  /** Reports "ready" once the bridge functions and the Excalidraw API both exist. */
+  function signalReadyIfMounted() {
+    if (!excalidrawAPIRef.current || !functionsDefinedRef.current) {
+      return;
+    }
+    window.__excalidrawPageReady__ = true;
+    sendToKotlin(JSON.stringify({ type: "ready" }));
+  }
 
   /**
    * themeRef — always mirrors the current `theme` state (IDE-driven, confirmed
@@ -236,6 +250,9 @@ function App() {
           elements: scene.elements || [],
           appState: Object.assign({}, scene.appState || {}, { theme: currentTheme }),
         });
+        // Ack: Kotlin arms autosave only now (specs/tla/LoadRace.tla). Not sent when
+        // the scene could not be applied, so a blank canvas is never saved over the file.
+        sendToKotlin(JSON.stringify({ type: "sceneLoaded" }));
       } catch (e) {
         // Malformed scene JSON: leave the canvas as-is rather than crash.
       }
@@ -476,12 +493,16 @@ function App() {
         }));
       }
     };
+
+    functionsDefinedRef.current = true;
+    signalReadyIfMounted();
   }, []);
 
   return React.createElement(Excalidraw, {
     theme: theme,
     excalidrawAPI: function (api) {
       excalidrawAPIRef.current = api;
+      signalReadyIfMounted();
     },
     UIOptions: {
       canvasActions: {

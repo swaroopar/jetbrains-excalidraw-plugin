@@ -102,6 +102,8 @@ class AutosaveDebounceTest {
         // Real open path: arms the autosave controller (awaitEcho — plain JSON has no
         // separate load round-trip to consult) before any scene-change event can arrive.
         hostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
+        bridge.simulateSceneLoaded()  // page applied the scene (JSON load ack)
         // Establish the unedited baseline (mirrors the initial onChange Excalidraw
         // fires when a scene loads). Subsequent distinct scene changes are then
         // treated as real edits. Uses an element type none of the tests use so it

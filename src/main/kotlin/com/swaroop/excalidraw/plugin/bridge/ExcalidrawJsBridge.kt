@@ -100,11 +100,23 @@ class ExcalidrawJsBridge private constructor(
     private val pngExtractedCallback = OneShotCallback<BridgeMessage.PngExtracted>()
 
     /**
+     * One-shot callback for the page's `sceneLoaded` ack of [loadScene]
+     * (specs/tla/LoadRace.tla).
+     */
+    private val sceneLoadedCallback = OneShotCallback<Unit>()
+
+    /**
      * PNG re-embedding requests (JS→Kotlin results, task-07-003). One in flight at a time,
      * the rest queued, so each result reaches its own caller in request order
      * (specs/tla/PngAutosave.tla). Fed by [exportPngScene].
      */
     private val pngExportedChannel = SerialRequestChannel<BridgeMessage.PngExported>()
+
+    /**
+     * Invoked (on the EDT) whenever the web app reports it is ready — see [onPageReady].
+     */
+    @Volatile
+    private var pageReadyCallback: (() -> Unit)? = null
 
     /**
      * Persistent (not one-shot) callback for library changes (JS→Kotlin). Set by
@@ -127,8 +139,13 @@ class ExcalidrawJsBridge private constructor(
      * - The JS fragment is therefore of the form:
      *     `window.__excalidrawLoadScene__("{\"type\":\"loadScene\",...}")`
      *   where the inner payload is a pure JSON string with no executable code.
+     *
+     * [onApplied] (if given) runs on the EDT once the page acks with `sceneLoaded`,
+     * i.e. the scene is really on the canvas.
      */
-    fun loadScene(scene: Scene) {
+    fun loadScene(scene: Scene, onApplied: (() -> Unit)? = null) {
+        if (disposed) return
+        if (onApplied != null) sceneLoadedCallback.set { onApplied() }
         val json = BridgeMessage.LoadScene(scene).toJson()
         callJsFunction(LOAD_SCENE_FN, json)
     }
@@ -384,6 +401,33 @@ class ExcalidrawJsBridge private constructor(
     }
 
     /**
+     * Sets [cb] to run (on the EDT) when the web app reports it is ready, i.e. React has
+     * mounted and the `window.__excalidraw*__` functions exist. JCEF's loadEnd does not
+     * guarantee that (specs/tla/LoadRace.tla). The page may report more than once
+     * (see [installReadyProbe]); callers must tolerate repeats.
+     *
+     * After [dispose] this is a no-op.
+     */
+    fun onPageReady(cb: () -> Unit) {
+        if (disposed) return
+        pageReadyCallback = cb
+    }
+
+    /**
+     * Asks a page that became ready before [installReturnChannel] ran (so its own ready
+     * message was lost) to report again. Call right after [installReturnChannel].
+     *
+     * After [dispose] this is a no-op.
+     */
+    fun installReadyProbe() {
+        if (disposed) return
+        injector(
+            "if (window.$PAGE_READY_FLAG === true && typeof window.$RETURN_CHANNEL_FN === \"function\") " +
+                "{ window.$RETURN_CHANNEL_FN(JSON.stringify({ type: \"ready\" })); }"
+        )
+    }
+
+    /**
      * Installs the JS→Kotlin return channel in the loaded page by injecting a
      * JS script that defines `window.__excalidrawPostToKotlin__`.
      *
@@ -518,6 +562,18 @@ class ExcalidrawJsBridge private constructor(
         readyHandler(signal)
     }
 
+    /** Simulates the web app's `{"type":"sceneLoaded"}` ack of [loadScene] (test-only). */
+    internal fun simulateSceneLoaded() {
+        if (disposed) return
+        dispatch("""{"type":"sceneLoaded"}""", BridgeMessage.SceneLoaded)
+    }
+
+    /** Simulates the web app's `{"type":"ready"}` message (test-only). */
+    internal fun simulatePageReady() {
+        if (disposed) return
+        dispatch("""{"type":"ready"}""", BridgeMessage.Ready)
+    }
+
     /**
      * Simulates receiving a JS→Kotlin message from the Excalidraw app (test-only).
      * Parses [json] and routes it through [dispatch] (same routing as production).
@@ -598,6 +654,7 @@ class ExcalidrawJsBridge private constructor(
         exportResultChannel.clear()
         pngExtractedCallback.clear()
         pngExportedChannel.clear()
+        sceneLoadedCallback.clear()
         jsQueryDispose?.invoke()
     }
 
@@ -641,11 +698,14 @@ class ExcalidrawJsBridge private constructor(
                     runOnEdtOrNow { cb(parsed.libraryItemsJson) }
                 }
             }
-            is BridgeMessage.Ready, null -> {
+            is BridgeMessage.SceneLoaded -> sceneLoadedCallback.deliver(Unit)
+            is BridgeMessage.Ready -> {
+                pageReadyCallback?.let { cb -> runOnEdtOrNow { cb() } }
                 readyHandler(rawJson)
-                if (parsed == null) {
-                    LOG.warn("ExcalidrawJsBridge: unrecognised JS→Kotlin payload (discarded)")
-                }
+            }
+            null -> {
+                readyHandler(rawJson)
+                LOG.warn("ExcalidrawJsBridge: unrecognised JS→Kotlin payload (discarded)")
             }
             else -> readyHandler(rawJson)
         }
@@ -665,6 +725,9 @@ class ExcalidrawJsBridge private constructor(
          * Referenced by [loadScene] when generating the JS call.
          */
         const val LOAD_SCENE_FN: String = "__excalidrawLoadScene__"
+
+        /** Set to `true` by the web app once it is ready (read by [installReadyProbe]). */
+        const val PAGE_READY_FLAG: String = "__excalidrawPageReady__"
 
         /**
          * The stable JS window-function name installed by [installReturnChannel].

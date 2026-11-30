@@ -33,9 +33,17 @@ sealed class BridgeMessage {
 
     /**
      * JS→Kotlin: signal from the Excalidraw web app indicating it is ready
-     * to receive commands.
+     * to receive commands (`{"type":"ready"}`): React has mounted, the
+     * `window.__excalidraw*__` functions exist and the Excalidraw API is set.
      */
     data object Ready : BridgeMessage()
+
+    /**
+     * JS→Kotlin: `{"type":"sceneLoaded"}` — the web app applied the scene passed to
+     * `__excalidrawLoadScene__` to the canvas. Autosave arms only after this
+     * (specs/tla/LoadRace.tla).
+     */
+    data object SceneLoaded : BridgeMessage()
 
     /**
      * JS→Kotlin: scene-change event posted by the Excalidraw web app whenever
@@ -102,6 +110,8 @@ sealed class BridgeMessage {
                 val typeElement = obj.get("type") ?: return null
                 if (!typeElement.isJsonPrimitive) return null
                 when (typeElement.asString) {
+                    "ready" -> Ready
+                    "sceneLoaded" -> SceneLoaded
                     "sceneChange" -> {
                         val scene = Scene.fromBridgeJson(json) ?: return null
                         SceneChange(scene)

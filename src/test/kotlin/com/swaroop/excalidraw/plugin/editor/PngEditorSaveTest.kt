@@ -123,6 +123,8 @@ class PngEditorSaveTest {
         // disabled — a .excalidraw.png whose scene was never extracted must never be
         // overwritten.
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
+        bridge.simulateSceneLoaded()  // page applied the scene (JSON load ack)
         bridge.simulatePngExtracted(EXTRACTED_BASELINE_PAYLOAD)
         return TestEditor(editor, bridge, fakePersistence, scheduler)
     }
@@ -177,6 +179,8 @@ class PngEditorSaveTest {
         )
         // Arm via the realistic open path before exercising autosave.
         stubHostHandle.simulateLoadEnd()
+        bridgeForScene.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
+        bridgeForScene.simulateSceneLoaded()  // page applied the scene (JSON load ack)
         bridgeForScene.simulatePngExtracted(EXTRACTED_BASELINE_PAYLOAD)
 
         // Trigger a scene change so currentSceneJson is set
@@ -309,6 +313,8 @@ class PngEditorSaveTest {
         )
         // Arm via the realistic open path before exercising autosave.
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
+        bridge.simulateSceneLoaded()  // page applied the scene (JSON load ack)
         bridge.simulatePngExtracted(EXTRACTED_BASELINE_PAYLOAD)
 
         // Set currentSceneJson
@@ -367,6 +373,8 @@ class PngEditorSaveTest {
             scheduler = scheduler
         )
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
+        bridge.simulateSceneLoaded()  // page applied the scene (JSON load ack)
         bridge.simulateSceneChange(BASELINE_PAYLOAD)
 
         val scenePayload =
@@ -430,6 +438,8 @@ class PngEditorSaveTest {
 
         // Open path: loadEnd fires, extraction FAILS (no embedded scene) → blank canvas.
         stubHostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
+        bridge.simulateSceneLoaded()  // page applied the scene (JSON load ack)
         bridge.simulatePngExtracted(
             """{"type":"pngExtracted","error":"No Excalidraw scene found"}"""
         )
