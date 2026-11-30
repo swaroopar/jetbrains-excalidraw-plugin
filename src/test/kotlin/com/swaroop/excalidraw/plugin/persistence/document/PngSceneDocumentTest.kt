@@ -172,4 +172,75 @@ class PngSceneDocumentTest {
         val exportCall = capturedJs.last { it.contains("__excalidrawExportPng__") }
         assertTrue(exportCall.endsWith(", 3);"), "PNG export must use the configured scale: $exportCall")
     }
+    // -------------------------------------------------------------------------
+    // Overlapping saves (specs/tla/PngAutosave.tla: QuiescentSaved, NoRollback)
+    // -------------------------------------------------------------------------
+
+    private fun sceneWith(id: String): Scene = Scene(
+        "excalidraw", 2, null,
+        JsonArray().apply { add(JsonObject().apply { addProperty("id", id) }) },
+        JsonObject(), null
+    )
+
+    private fun extractedDocument(
+        capturedJs: MutableList<String>,
+        persistence: RecordingPersistenceService
+    ): Triple<PngSceneDocument, ExcalidrawJsBridge, StubVirtualFile> {
+        val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> capturedJs.add(js) })
+        val file = StubVirtualFile("scene.excalidraw.png", stubPngBytes)
+        val document = PngSceneDocument(persistence)
+        document.load(file, bridge) { }
+        bridge.simulatePngExtracted(
+            """{"type":"pngExtracted","sceneJson":${Gson().toJson(
+                """{"type":"excalidraw","elements":[],"appState":{}}"""
+            )}}"""
+        )
+        return Triple(document, bridge, file)
+    }
+
+    private fun exportCalls(capturedJs: List<String>) = capturedJs.filter { it.contains("__excalidrawExportPng__") }
+
+    @Test
+    fun `overlapping saves write the newest scene last and drop no result`() {
+        val capturedJs = mutableListOf<String>()
+        val persistence = RecordingPersistenceService()
+        val (document, bridge, file) = extractedDocument(capturedJs, persistence)
+        val results = mutableListOf<SceneSaveResult>()
+
+        document.save(file, sceneWith("first"), bridge) { results.add(it) }
+        document.save(file, sceneWith("second"), bridge) { results.add(it) }
+
+        assertEquals(1, exportCalls(capturedJs).size, "only one PNG render may be in flight at a time")
+
+        bridge.simulatePngExported("""{"type":"pngExported","base64Png":"UE5HMQ=="}""")
+        assertEquals("UE5HMQ==", persistence.lastWrittenBase64)
+        assertEquals(2, exportCalls(capturedJs).size, "the queued save starts after the first result")
+        assertTrue(exportCalls(capturedJs).last().contains("second"), "the queued save renders the newer scene")
+
+        bridge.simulatePngExported("""{"type":"pngExported","base64Png":"UE5HMg=="}""")
+        assertEquals("UE5HMg==", persistence.lastWrittenBase64, "the file must end at the newest scene")
+        assertEquals(listOf<SceneSaveResult>(SceneSaveResult.Saved, SceneSaveResult.Saved), results)
+    }
+
+    @Test
+    fun `saves queued behind an in-flight render are merged into the newest one`() {
+        val capturedJs = mutableListOf<String>()
+        val persistence = RecordingPersistenceService()
+        val (document, bridge, file) = extractedDocument(capturedJs, persistence)
+        val results = mutableListOf<Pair<String, SceneSaveResult>>()
+
+        document.save(file, sceneWith("first"), bridge) { results.add("first" to it) }
+        document.save(file, sceneWith("second"), bridge) { results.add("second" to it) }
+        document.save(file, sceneWith("third"), bridge) { results.add("third" to it) }
+
+        assertEquals(listOf("second" to SceneSaveResult.Skipped), results, "a superseded queued save is skipped")
+
+        bridge.simulatePngExported("""{"type":"pngExported","base64Png":"UE5HMQ=="}""")
+        assertEquals(2, exportCalls(capturedJs).size)
+        assertTrue(exportCalls(capturedJs).last().contains("third"))
+
+        bridge.simulatePngExported("""{"type":"pngExported","base64Png":"UE5HMw=="}""")
+        assertEquals("UE5HMw==", persistence.lastWrittenBase64)
+        assertEquals(2, persistence.writePngSceneCallCount)
+    }
 }

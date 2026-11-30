@@ -87,10 +87,11 @@ class ExcalidrawJsBridge private constructor(
     private var sceneChangeHandler: (Scene) -> Unit = sceneChangeHandler
 
     /**
-     * One-shot callback slot for export results (JS→Kotlin, task-06-004). Set by
-     * [registerExportResultCallback]; delivered exactly once via [OneShotCallback.deliver].
+     * Export requests (JS→Kotlin results, task-06-004). One in flight at a time, the rest
+     * queued: results carry no request id, so this is what pairs each result with its
+     * caller (specs/tla/ExportSlot.tla). Fed by [exportCanvas].
      */
-    private val exportResultCallback = OneShotCallback<ExportMessage.ExportResult>()
+    private val exportResultChannel = SerialRequestChannel<ExportMessage.ExportResult>()
 
     /**
      * One-shot callback slot for PNG extraction results (JS→Kotlin, task-07-003). Set by
@@ -99,10 +100,11 @@ class ExcalidrawJsBridge private constructor(
     private val pngExtractedCallback = OneShotCallback<BridgeMessage.PngExtracted>()
 
     /**
-     * One-shot callback slot for PNG export results (JS→Kotlin, task-07-003). Set by
-     * [registerPngExportedCallback]; delivered exactly once via [OneShotCallback.deliver].
+     * PNG re-embedding requests (JS→Kotlin results, task-07-003). One in flight at a time,
+     * the rest queued, so each result reaches its own caller in request order
+     * (specs/tla/PngAutosave.tla). Fed by [exportPngScene].
      */
-    private val pngExportedCallback = OneShotCallback<BridgeMessage.PngExported>()
+    private val pngExportedChannel = SerialRequestChannel<BridgeMessage.PngExported>()
 
     /**
      * Persistent (not one-shot) callback for library changes (JS→Kotlin). Set by
@@ -273,23 +275,18 @@ class ExcalidrawJsBridge private constructor(
     }
 
     /**
-     * Registers a one-shot callback for the next JS→Kotlin export result.
+     * Exports the live canvas and delivers the result to [cb] (on the EDT).
      *
-     * The [callback] is stored in the [exportResultCallback] slot.  When the
-     * web app posts an exportResult message (via [simulateExportResult] in tests
-     * or the real [JBCefJSQuery] handler in production), the callback is invoked
-     * on the EDT via [ApplicationManager.getApplication().invokeLater] and then
-     * the slot is immediately cleared to null — guaranteeing at-most-once delivery.
+     * Requests are serialized: if another export is in flight, this one is queued and
+     * its JS call is only injected once the previous result arrived. The web app's
+     * `exportResult` message carries no request id, so this is what guarantees each
+     * result reaches the caller that asked for it (specs/tla/ExportSlot.tla).
      *
-     * After [dispose] this is a no-op (the bridge will never dispatch any more
-     * messages, and the callback will never be called).
-     *
-     * @param cb Lambda invoked with the [ExportMessage.ExportResult] produced by
-     *   the Excalidraw web app after an export operation.
+     * After [dispose] this is a no-op.
      */
-    fun registerExportResultCallback(cb: (ExportMessage.ExportResult) -> Unit) {
+    fun exportCanvas(format: String, scale: Double, cb: (ExportMessage.ExportResult) -> Unit) {
         if (disposed) return
-        exportResultCallback.set(cb)
+        exportResultChannel.submit(cb) { requestExport(format, scale) }
     }
 
     /**
@@ -310,7 +307,7 @@ class ExcalidrawJsBridge private constructor(
      * @param format The export format — expected to be `"svg"` or `"png"`.
      * @param scale  The device-pixel scale factor for PNG exports.
      */
-    fun requestExport(format: String, scale: Double) {
+    private fun requestExport(format: String, scale: Double) {
         callJsFunction(EXPORT_FN, format, scale)
     }
 
@@ -333,21 +330,18 @@ class ExcalidrawJsBridge private constructor(
     }
 
     /**
-     * Registers a one-shot callback for the next JS→Kotlin PNG export result.
+     * Renders [sceneJson] to a scene-embedded PNG at [scale] and delivers the result
+     * to [cb] (on the EDT).
      *
-     * The [cb] is stored in the [pngExportedCallback] slot. When the web app posts
-     * a pngExported message (via [simulatePngExported] in tests or the real
-     * [JBCefJSQuery] handler in production), the callback is invoked on the EDT via
-     * [ApplicationManager.getApplication().invokeLater] and then the slot is cleared
-     * to null — guaranteeing at-most-once delivery.
+     * Requests are serialized like [exportCanvas]: one render in flight, the rest
+     * queued, so results can neither be dropped nor applied out of order
+     * (specs/tla/PngAutosave.tla).
      *
      * After [dispose] this is a no-op.
-     *
-     * @param cb Lambda invoked with the [BridgeMessage.PngExported] payload.
      */
-    fun registerPngExportedCallback(cb: (BridgeMessage.PngExported) -> Unit) {
+    fun exportPngScene(sceneJson: String, scale: Int, cb: (BridgeMessage.PngExported) -> Unit) {
         if (disposed) return
-        pngExportedCallback.set(cb)
+        pngExportedChannel.submit(cb) { requestPngExport(sceneJson, scale) }
     }
 
     /**
@@ -385,7 +379,7 @@ class ExcalidrawJsBridge private constructor(
      * @param sceneJson The Excalidraw scene JSON to embed in the PNG.
      * @param scale     Pixel scale of the rendered PNG (1 = original size).
      */
-    fun requestPngExport(sceneJson: String, scale: Int = 1) {
+    private fun requestPngExport(sceneJson: String, scale: Int) {
         callJsFunction(EXPORT_PNG_FN, sceneJson, scale)
     }
 
@@ -601,9 +595,9 @@ class ExcalidrawJsBridge private constructor(
      */
     override fun dispose() {
         disposed = true
-        exportResultCallback.clear()
+        exportResultChannel.clear()
         pngExtractedCallback.clear()
-        pngExportedCallback.clear()
+        pngExportedChannel.clear()
         jsQueryDispose?.invoke()
     }
 
@@ -633,13 +627,13 @@ class ExcalidrawJsBridge private constructor(
                 runOnEdtOrNow { sceneChangeHandler(parsed.payload) }
             }
             is BridgeMessage.ExportResult -> {
-                exportResultCallback.deliver(parsed.payload)
+                exportResultChannel.deliver(parsed.payload)
             }
             is BridgeMessage.PngExtracted -> {
                 pngExtractedCallback.deliver(parsed)
             }
             is BridgeMessage.PngExported -> {
-                pngExportedCallback.deliver(parsed)
+                pngExportedChannel.deliver(parsed)
             }
             is BridgeMessage.LibraryChange -> {
                 val cb = libraryChangeCallback
@@ -952,5 +946,59 @@ private class OneShotCallback<T> {
     /** Clears the slot without delivering, so a pending callback never fires. */
     fun clear() {
         callback = null
+    }
+}
+
+/**
+ * Pairs asynchronous JS requests with their results when the result message carries no
+ * request id: at most one request is in flight; later ones wait in FIFO order and their
+ * `send` runs only after the previous result was delivered. Results are delivered on the
+ * EDT via [runOnEdtOrNow].
+ *
+ * Replaces a single overwritable callback slot, with which two overlapping requests lost
+ * one result and could apply the other to the wrong caller (specs/tla/PngAutosave.tla,
+ * specs/tla/ExportSlot.tla). The web app must answer every request (with an error
+ * payload on failure), otherwise later requests stay queued.
+ */
+private class SerialRequestChannel<T> {
+
+    private val lock = Any()
+    private var inFlight: ((T) -> Unit)? = null
+    private val waiting = ArrayDeque<Pair<(T) -> Unit, () -> Unit>>()
+
+    /** Sends now if idle, otherwise queues [send] until earlier requests are answered. */
+    fun submit(cb: (T) -> Unit, send: () -> Unit) {
+        val sendNow = synchronized(lock) {
+            if (inFlight == null) {
+                inFlight = cb
+                true
+            } else {
+                waiting.addLast(cb to send)
+                false
+            }
+        }
+        if (sendNow) send()
+    }
+
+    /** Delivers [value] to the in-flight request, then sends the next queued one. No-op when idle. */
+    fun deliver(value: T) {
+        var next: (() -> Unit)? = null
+        val cb = synchronized(lock) {
+            val current = inFlight ?: return
+            val queued = waiting.removeFirstOrNull()
+            inFlight = queued?.first
+            next = queued?.second
+            current
+        }
+        runOnEdtOrNow { cb(value) }
+        next?.invoke()
+    }
+
+    /** Drops the in-flight and queued requests without delivering. */
+    fun clear() {
+        synchronized(lock) {
+            inFlight = null
+            waiting.clear()
+        }
     }
 }

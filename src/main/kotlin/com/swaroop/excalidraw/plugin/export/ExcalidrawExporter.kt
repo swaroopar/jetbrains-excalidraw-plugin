@@ -82,15 +82,12 @@ class ExcalidrawExporter private constructor(
         // (1) Silent abort if no target file was chosen (user cancelled dialog).
         if (targetFile == null) return
 
-        // (2) Register one-shot callback before requesting the export so there is
-        //     no race between the callback registration and the JS-side response.
-        bridge.registerExportResultCallback { result ->
+        // (2) Request the export; the bridge serializes overlapping exports so this
+        //     result can't land in another export's file (specs/tla/ExportSlot.tla).
+        //     A03: the bridge encodes the format argument via Gson — no eval.
+        bridge.exportCanvas(format, scale) { result ->
             handleExportResult(result, targetFile)
         }
-
-        // (3) Trigger the JS-side export via the bridge.
-        //     A03: bridge.requestExport encodes the format argument via Gson — no eval.
-        bridge.requestExport(format, scale)
     }
 
     // -------------------------------------------------------------------------
@@ -109,6 +106,10 @@ class ExcalidrawExporter private constructor(
         result: ExportMessage.ExportResult,
         targetFile: VirtualFile
     ) {
+        if (result.error != null) {
+            LOG.warn("ExcalidrawExporter: export failed (${result.error}) — nothing written")
+            return
+        }
         val bytes: ByteArray = when (result.format) {
             "svg" -> CanvasRenderer.decodeSvg(result.data)
             "png" -> CanvasRenderer.decodeBase64Png(result.data) ?: run {

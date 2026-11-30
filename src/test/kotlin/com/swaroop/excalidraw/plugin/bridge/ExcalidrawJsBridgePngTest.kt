@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test
  * Task: task-07-003
  * Acceptance criterion:
  *   - requestPngExtract(dataUrl) injects JS with "__excalidrawLoadPng__" (no eval()).
- *   - requestPngExport(sceneJson) injects JS with "__excalidrawExportPng__" (no eval()).
+ *   - exportPngScene(sceneJson, scale, cb) injects JS with "__excalidrawExportPng__" (no eval()).
  *   - registerPngExtractedCallback stores a one-shot callback.
  *   - simulatePngExtracted triggers the callback exactly once; slot is null afterwards.
  *   - simulatePngExported triggers the pngExported callback.
@@ -56,20 +56,20 @@ class ExcalidrawJsBridgePngTest {
     }
 
     /**
-     * requestPngExport(sceneJson) must inject a JS call that:
+     * exportPngScene(sceneJson, scale, cb) must inject a JS call that:
      * - Contains EXPORT_PNG_FN ("__excalidrawExportPng__").
      * - Contains the Gson-encoded sceneJson.
      * - Does NOT contain "eval(" (OWASP A03).
      */
     @Test
-    fun `requestPngExport injects JS with EXPORT_PNG_FN and encoded sceneJson without eval`() {
+    fun `exportPngScene injects JS with EXPORT_PNG_FN and encoded sceneJson without eval`() {
         val injectedJs = mutableListOf<String>()
         val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> injectedJs.add(js) })
 
         val sceneJson = """{"type":"excalidraw","elements":[]}"""
-        bridge.requestPngExport(sceneJson)
+        bridge.exportPngScene(sceneJson, 1) { }
 
-        assertTrue(injectedJs.isNotEmpty(), "requestPngExport must produce at least one JS injection")
+        assertTrue(injectedJs.isNotEmpty(), "exportPngScene must produce at least one JS injection")
         val js = injectedJs.last()
 
         assertTrue(
@@ -146,7 +146,7 @@ class ExcalidrawJsBridgePngTest {
         var callCount = 0
 
         val bridge = ExcalidrawJsBridge.createForTest(injector = { _ -> })
-        bridge.registerPngExportedCallback { msg ->
+        bridge.exportPngScene("""{"type":"excalidraw","elements":[]}""", 1) { msg ->
             callCount++
             receivedMessage = msg
         }
@@ -186,11 +186,11 @@ class ExcalidrawJsBridgePngTest {
     }
 
     @Test
-    fun `requestPngExport passes the scale as a number argument`() {
+    fun `exportPngScene passes the scale as a number argument`() {
         val injectedJs = mutableListOf<String>()
         val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> injectedJs.add(js) })
 
-        bridge.requestPngExport("""{"type":"excalidraw","elements":[]}""", 2)
+        bridge.exportPngScene("""{"type":"excalidraw","elements":[]}""", 2) { }
 
         assertTrue(injectedJs.last().endsWith(", 2);"), "scale must be the last JS argument: ${injectedJs.last()}")
     }

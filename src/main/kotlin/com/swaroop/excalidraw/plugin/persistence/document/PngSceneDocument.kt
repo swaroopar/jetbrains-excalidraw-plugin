@@ -18,6 +18,11 @@ import com.swaroop.excalidraw.plugin.settings.ExcalidrawExtensionSettings
  * editor, so [extracted] tracks whether *this* file's extraction round-trip has
  * settled the canvas — [save] refuses to run until it has, since writing before
  * that point would overwrite the file with canvas state unrelated to it.
+ *
+ * Only one re-export is in flight at a time. A save requested meanwhile waits; a newer
+ * one replaces it (the replaced save reports [SceneSaveResult.Skipped]). So the file
+ * always ends at the newest scene and never goes back to an older one
+ * (specs/tla/PngAutosave.tla).
  */
 class PngSceneDocument(
     private val persistenceService: ScenePersistence,
@@ -30,6 +35,21 @@ class PngSceneDocument(
 
     @Volatile
     private var extracted: Boolean = false
+
+    private class PendingSave(
+        val file: VirtualFile,
+        val scene: Scene,
+        val bridge: ExcalidrawJsBridge,
+        val onResult: (SceneSaveResult) -> Unit
+    )
+
+    private val saveLock = Any()
+
+    /** A re-export is in flight (requested, result not yet handled). Guarded by [saveLock]. */
+    private var saving: Boolean = false
+
+    /** Newest save waiting for the in-flight one. Guarded by [saveLock]. */
+    private var queued: PendingSave? = null
 
     override fun load(file: VirtualFile, bridge: ExcalidrawJsBridge, onResult: (SceneLoadResult) -> Unit) {
         val application = ApplicationManager.getApplication()
@@ -79,27 +99,40 @@ class PngSceneDocument(
             onResult(SceneSaveResult.Skipped)
             return
         }
-
-        val application = ApplicationManager.getApplication()
-
-        bridge.registerPngExportedCallback { msg ->
-            val deliver: () -> Unit = {
-                if (msg.error != null) {
-                    onResult(SceneSaveResult.Failed(msg.error))
-                } else if (msg.base64Png != null) {
-                    persistenceService.writePngScene(file, msg.base64Png)
-                    onResult(SceneSaveResult.Saved)
-                }
-                // base64Png == null AND error == null: unexpected — no write, no crash.
-            }
-            if (application != null) {
-                application.invokeLater(deliver)
+        val request = PendingSave(file, scene, bridge, onResult)
+        var superseded: PendingSave? = null
+        val startNow = synchronized(saveLock) {
+            if (saving) {
+                superseded = queued
+                queued = request
+                false
             } else {
-                deliver()
+                saving = true
+                true
             }
         }
+        superseded?.onResult?.invoke(SceneSaveResult.Skipped)
+        if (startNow) startExport(request)
+    }
 
-        bridge.requestPngExport(scene.toCanonicalJson(), pngScale())
+    private fun startExport(request: PendingSave) {
+        request.bridge.exportPngScene(request.scene.toCanonicalJson(), pngScale()) { msg ->
+            // Delivered on the EDT by the bridge.
+            if (msg.error != null) {
+                request.onResult(SceneSaveResult.Failed(msg.error))
+            } else if (msg.base64Png != null) {
+                persistenceService.writePngScene(request.file, msg.base64Png)
+                request.onResult(SceneSaveResult.Saved)
+            }
+            // base64Png == null AND error == null: unexpected — no write, no crash.
+            val next = synchronized(saveLock) {
+                val n = queued
+                queued = null
+                if (n == null) saving = false
+                n
+            }
+            next?.let { startExport(it) }
+        }
     }
 
     companion object {

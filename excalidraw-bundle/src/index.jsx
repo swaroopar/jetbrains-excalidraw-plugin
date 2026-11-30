@@ -297,8 +297,11 @@ function App() {
      *   scale  (number): scaling factor for PNG export (e.g. 1.0, 2.0).
      *
      * Behavior:
-     * - Guard: returns early if excalidrawAPIRef.current is null (API not yet ready).
-     * - Guard: returns early if format is not in VALID_EXPORT_FORMATS (A03 whitelist).
+     * - Always answers with exactly one exportResult: Kotlin serializes exports and
+     *   waits for each answer before sending the next (specs/tla/ExportSlot.tla), so
+     *   every failure path answers with { error } instead of returning silently.
+     * - Guard: answers with an error if excalidrawAPIRef.current is null (API not ready).
+     * - Guard: answers with an error if format is not in VALID_EXPORT_FORMATS (A03 whitelist).
      * - Retrieves scene elements, appState, and files from the Excalidraw API.
      * - For "svg": calls exportToSvg, serializes the SVGSVGElement via XMLSerializer,
      *   then posts the result to Kotlin via sendToKotlin.
@@ -312,29 +315,45 @@ function App() {
      * - JSON.stringify used for safe serialization — no string concatenation for code.
      */
     window.__excalidrawExport__ = function (format, scale) {
+      var safeFormat = typeof format === "string" ? format : "";
+      function fail(e) {
+        sendToKotlin(JSON.stringify({
+          type: "exportResult",
+          format: safeFormat,
+          data: "",
+          error: (e && e.message) ? e.message : String(e || "unknown error"),
+        }));
+      }
       var api = excalidrawAPIRef.current;
       if (!api) {
+        fail("Excalidraw API not ready");
         return;
       }
 
       if (VALID_EXPORT_FORMATS.indexOf(format) === -1) {
+        fail("unsupported export format");
         return;
       }
 
-      var els = api.getSceneElements();
-      var state = api.getAppState();
-      var files = api.getFiles();
+      try {
+        var els = api.getSceneElements();
+        var state = api.getAppState();
+        var files = api.getFiles();
 
-      if (format === "svg") {
-        exportToSvg({ elements: els, appState: state, files: files })
-          .then(function (svg) {
-            var data = new XMLSerializer().serializeToString(svg);
-            sendToKotlin(JSON.stringify({ type: "exportResult", format: "svg", data: data }));
-          });
-      } else if (format === "png") {
-        renderPngBase64(els, state, files, scale).then(function (base64) {
-          sendToKotlin(JSON.stringify({ type: "exportResult", format: "png", data: base64 }));
-        });
+        if (format === "svg") {
+          exportToSvg({ elements: els, appState: state, files: files })
+            .then(function (svg) {
+              var data = new XMLSerializer().serializeToString(svg);
+              sendToKotlin(JSON.stringify({ type: "exportResult", format: "svg", data: data }));
+            })
+            .catch(fail);
+        } else {
+          renderPngBase64(els, state, files, scale).then(function (base64) {
+            sendToKotlin(JSON.stringify({ type: "exportResult", format: "png", data: base64 }));
+          }).catch(fail);
+        }
+      } catch (e) {
+        fail(e);
       }
     };
 
@@ -424,6 +443,8 @@ function App() {
     window.__excalidrawExportPng__ = function (sceneJson, scale) {
       var api = excalidrawAPIRef.current;
       if (!api) {
+        // Always answer: Kotlin waits for this result before sending the next save.
+        sendToKotlin(JSON.stringify({ type: "pngExported", error: "Excalidraw API not ready" }));
         return;
       }
       try {
