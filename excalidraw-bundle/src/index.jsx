@@ -40,7 +40,12 @@ function renderPngBase64(elements, appState, files, scale) {
     appState: appState,
     files: files,
     mimeType: "image/png",
-    scale: scale,
+    // exportToBlob has no `scale` option (it is silently ignored). The only way to
+    // render at a higher pixel scale is getDimensions, which sizes the canvas and
+    // tells the renderer how much to scale the drawing.
+    getDimensions: function (width, height) {
+      return { width: width * scale, height: height * scale, scale: scale };
+    },
   }).then(function (blob) {
     return new Promise(function (resolve) {
       var reader = new FileReader();
