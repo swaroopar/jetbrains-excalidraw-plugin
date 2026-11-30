@@ -19,6 +19,9 @@ TLA2TOOLS=~/.cache/tla/tla2tools.jar specs/tla/check.sh            # all models
 TLA2TOOLS=~/.cache/tla/tla2tools.jar specs/tla/check.sh CloseFlush # one model
 ```
 
+CI runs the same script (`.github/workflows/tla.yml`) on every change under
+`specs/tla/`, with `tla2tools.jar` v1.7.4 pinned by checksum.
+
 Each failing property writes its counterexample to `specs/tla/trace-<Model>-<Property>.txt`
 (git-ignored). The script exits non-zero only if a `Fixed = TRUE` model fails or TLC errors.
 
