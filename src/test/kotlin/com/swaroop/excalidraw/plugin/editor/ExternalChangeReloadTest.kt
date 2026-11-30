@@ -38,6 +38,84 @@ class ExternalChangeReloadTest {
     private fun change(vararg ids: String) =
         """{"type":"sceneChange","elements":[${ids.joinToString(",") { """{"id":"$it","type":"rectangle"}""" }}],"appState":{}}"""
 
+    private class Opened(
+        val editor: ExcalidrawFileEditor,
+        val bridge: ExcalidrawJsBridge,
+        val file: StubVirtualFile,
+        val persistence: RecordingPersistence,
+        val scheduler: ManualScheduler,
+        val js: MutableList<String>,
+        val asked: MutableList<Unit>
+    )
+
+    /** Opens a.excalidraw with "orig"; the conflict prompt answers [answer]. */
+    private fun openLoaded(answer: ExternalConflictChoice): Opened {
+        val js = mutableListOf<String>()
+        val asked = mutableListOf<Unit>()
+        val bridge = ExcalidrawJsBridge.createForTest(injector = { js.add(it) })
+        val host = FakeCefBrowserHandle()
+        val file = StubVirtualFile("a.excalidraw", sceneJson("orig").toByteArray())
+        val persistence = RecordingPersistence()
+        val scheduler = ManualScheduler()
+        val editor = ExcalidrawFileEditor.createForTest(
+            file = file,
+            jcefHost = ExcalidrawJcefHost.createForTest(host),
+            bridge = bridge,
+            persistenceService = persistence,
+            notifier = { },
+            scheduler = scheduler,
+            externalConflict = { asked.add(Unit); answer }
+        )
+        host.simulateLoadEnd()
+        bridge.simulatePageReady()
+        bridge.simulateSceneLoaded()
+        bridge.simulateSceneChange(change("orig"))   // echo -> baseline
+        return Opened(editor, bridge, file, persistence, scheduler, js, asked)
+    }
+
+    @Test
+    fun `with unsaved edits the user is asked and keep-my-drawing writes the canvas over the change`() {
+        val o = openLoaded(ExternalConflictChoice.KEEP_MINE)
+        o.bridge.simulateSceneChange(change("orig", "user"))   // unsaved edit
+        val loadsBefore = o.js.count { it.contains(ExcalidrawJsBridge.LOAD_SCENE_FN) }
+
+        o.file.replaceContent(sceneJson("orig", "ext").toByteArray())
+        o.editor.onExternalFileChange()
+
+        assertEquals(1, o.asked.size, "unsaved edits + external change must ask the user")
+        assertEquals(loadsBefore, o.js.count { it.contains(ExcalidrawJsBridge.LOAD_SCENE_FN) }, "no reload")
+        assertEquals(1, o.persistence.written.size, "the drawing is written right away")
+        assertTrue(o.persistence.written.single().toCanonicalJson().contains("user"))
+        o.editor.dispose()
+    }
+
+    @Test
+    fun `with unsaved edits load-from-disk reloads and drops the edit`() {
+        val o = openLoaded(ExternalConflictChoice.LOAD_FROM_DISK)
+        o.bridge.simulateSceneChange(change("orig", "user"))
+
+        o.file.replaceContent(sceneJson("orig", "ext").toByteArray())
+        o.editor.onExternalFileChange()
+        o.scheduler.flush()
+
+        assertEquals(1, o.asked.size)
+        assertTrue(o.persistence.written.isEmpty())
+        assertTrue(o.js.last { it.contains(ExcalidrawJsBridge.LOAD_SCENE_FN) }.contains("ext"))
+        o.editor.dispose()
+    }
+
+    @Test
+    fun `without unsaved edits the change reloads silently`() {
+        val o = openLoaded(ExternalConflictChoice.KEEP_MINE)
+
+        o.file.replaceContent(sceneJson("orig", "ext").toByteArray())
+        o.editor.onExternalFileChange()
+
+        assertTrue(o.asked.isEmpty(), "nothing to lose, so nothing to ask")
+        assertTrue(o.js.last { it.contains(ExcalidrawJsBridge.LOAD_SCENE_FN) }.contains("ext"))
+        o.editor.dispose()
+    }
+
     @Test
     fun `an external change replaces the canvas and cancels the pending autosave`() {
         val js = mutableListOf<String>()
@@ -52,7 +130,8 @@ class ExternalChangeReloadTest {
             bridge = bridge,
             persistenceService = persistence,
             notifier = { },
-            scheduler = scheduler
+            scheduler = scheduler,
+            externalConflict = { ExternalConflictChoice.LOAD_FROM_DISK }
         )
         host.simulateLoadEnd()
         bridge.simulatePageReady()

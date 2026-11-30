@@ -11,6 +11,7 @@ import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.fileEditor.FileEditorStateLevel
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
@@ -129,7 +130,12 @@ class ExcalidrawFileEditor private constructor(
      * Null in existing tests that do not exercise theme integration, preserving their
      * [capturedJs] assertions without unexpected `__excalidrawSetTheme__` injections.
      */
-    private val themeController: ExcalidrawThemeController?
+    private val themeController: ExcalidrawThemeController?,
+    /**
+     * Asked (on the EDT) when the file changed outside the editor while the canvas has
+     * unsaved edits. A dialog in production; a fixed answer in tests.
+     */
+    private val externalConflict: () -> ExternalConflictChoice
 ) : UserDataHolderBase(), FileEditor {
 
     companion object {
@@ -140,6 +146,24 @@ class ExcalidrawFileEditor private constructor(
          * The editor's own saves fire their VFS event synchronously while
          * [ownWriteInProgress] is true (see [OwnWriteTracker]).
          */
+        /** Production conflict prompt: modal dialog on the EDT. */
+        private fun askExternalConflict(project: Project, file: VirtualFile): ExternalConflictChoice {
+            val answer = Messages.showYesNoDialog(
+                project,
+                "'${file.name}' was changed outside the editor, and the drawing has edits " +
+                    "that are not saved yet.",
+                "File Changed on Disk",
+                "Load from Disk",
+                "Keep My Drawing",
+                Messages.getWarningIcon()
+            )
+            return if (answer == Messages.YES) {
+                ExternalConflictChoice.LOAD_FROM_DISK
+            } else {
+                ExternalConflictChoice.KEEP_MINE
+            }
+        }
+
         internal fun isExternalChange(
             events: List<VFileEvent>,
             file: VirtualFile,
@@ -215,7 +239,8 @@ class ExcalidrawFileEditor private constructor(
             notifier: (String) -> Unit,
             scheduler: Scheduler?,
             themeController: ExcalidrawThemeController?,
-            wireLibraryBrowsing: Boolean
+            wireLibraryBrowsing: Boolean,
+            externalConflict: () -> ExternalConflictChoice
         ): ExcalidrawFileEditor {
             val ownWrites = OwnWriteTracker(persistenceService)
             val document: SceneDocument = if (isExcalidrawPng(file.name)) {
@@ -233,7 +258,8 @@ class ExcalidrawFileEditor private constructor(
                 document = document,
                 notifier = notifier,
                 scheduler = scheduler,
-                themeController = themeController
+                themeController = themeController,
+                externalConflict = externalConflict
             )
 
             bridge.registerSceneChangeHandler(editor::onSceneChanged)
@@ -309,7 +335,8 @@ class ExcalidrawFileEditor private constructor(
                 notifier = notifier,
                 scheduler = null,
                 themeController = themeController,
-                wireLibraryBrowsing = true
+                wireLibraryBrowsing = true,
+                externalConflict = { askExternalConflict(project, file) }
             )
         }
 
@@ -356,7 +383,8 @@ class ExcalidrawFileEditor private constructor(
                 LOG.warn("ExcalidrawFileEditor [test-mode] parse error: $message")
             },
             scheduler: Scheduler? = null,
-            themeController: ExcalidrawThemeController? = null
+            themeController: ExcalidrawThemeController? = null,
+            externalConflict: () -> ExternalConflictChoice = { ExternalConflictChoice.LOAD_FROM_DISK }
         ): ExcalidrawFileEditor = assemble(
             project = null,
             file = file,
@@ -366,7 +394,8 @@ class ExcalidrawFileEditor private constructor(
             notifier = notifier,
             scheduler = scheduler,
             themeController = themeController,
-            wireLibraryBrowsing = false
+            wireLibraryBrowsing = false,
+            externalConflict = externalConflict
         )
     }
 
@@ -540,15 +569,22 @@ class ExcalidrawFileEditor private constructor(
     }
 
     /**
-     * The file changed outside this editor (git checkout/pull, another tool): reload it
-     * into the canvas. The external content wins — a pending autosave of the old canvas
-     * is dropped instead of being written over it (specs/tla/ExternalChange.tla). No-op
-     * before the page loaded (the first load reads the new content anyway).
+     * The file changed outside this editor (git checkout/pull, another tool). Without
+     * unsaved edits, reload it into the canvas. With unsaved edits, ask the user
+     * ([externalConflict]): reload (dropping the pending autosave of the old canvas) or
+     * keep the drawing and write it now (specs/tla/ExternalChange.tla). No-op before the
+     * page loaded (the first load reads the new content anyway).
      *
      * Called on the EDT by the VFS listener wired in [assemble].
      */
     internal fun onExternalFileChange() {
         if (isDisposed || !pageLoadStarted) return
+        if (autosave.isModified && externalConflict() == ExternalConflictChoice.KEEP_MINE) {
+            // The user chose their drawing: write it now, over the external change.
+            LOG.info("ExcalidrawFileEditor: '${file.path}' changed outside the editor — keeping the drawing")
+            autosave.flushNow()
+            return
+        }
         LOG.info("ExcalidrawFileEditor: '${file.path}' changed outside the editor — reloading")
         autosave.reset()
         document.load(file, bridge) { result -> applyLoadResult(result) }

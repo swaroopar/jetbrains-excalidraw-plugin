@@ -11,18 +11,19 @@
 (*                                                                         *)
 (* A scene is abstracted to the set of element ids it contains.            *)
 (* Fixed = FALSE: nothing reloads the canvas (code before the fix).        *)
-(* Fixed = TRUE : reload the canvas from disk and drop the pending write   *)
-(*   -- the external version wins, like an IDE text editor without         *)
-(*   unsaved changes. An edit made less than one debounce before the       *)
-(*   external change is lost; that trade-off is stated in UserKept.        *)
+(* Fixed = TRUE : no unsaved edits -> reload the canvas from disk.         *)
+(*   Unsaved edits (save pending) -> ask the user:                         *)
+(*     "disk": reload, drop the pending write                              *)
+(*     "mine": keep the canvas and write it now (overwrites the change).   *)
+(*   Nothing is lost without the user choosing it.                         *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Fixed
 
-VARIABLES disk, canvas, timer, extDone, userDone, userAfterExt
+VARIABLES disk, canvas, timer, extDone, userDone, choice
 
-vars == <<disk, canvas, timer, extDone, userDone, userAfterExt>>
+vars == <<disk, canvas, timer, extDone, userDone, choice>>
 
 Init ==
     /\ disk = {"orig"}
@@ -30,43 +31,53 @@ Init ==
     /\ timer = FALSE
     /\ extDone = FALSE
     /\ userDone = FALSE
-    /\ userAfterExt = FALSE
+    /\ choice = "none"            \* the user's answer to the conflict prompt
 
 \* Another writer adds element "ext" to the file on disk.
 ExternalWrite ==
     /\ ~extDone
     /\ extDone' = TRUE
-    /\ disk' = disk \cup {"ext"}
-    /\ IF Fixed
-         THEN /\ canvas' = disk'       \* reload
-              /\ timer' = FALSE        \* AutosaveController.reset drops the pending write
-         ELSE UNCHANGED <<canvas, timer>>
-    /\ userAfterExt' = FALSE
+    /\ IF ~Fixed
+         THEN /\ disk' = disk \cup {"ext"}
+              /\ UNCHANGED <<canvas, timer, choice>>
+         ELSE IF ~timer
+           THEN /\ disk' = disk \cup {"ext"}
+                /\ canvas' = disk'                 \* silent reload
+                /\ UNCHANGED <<timer, choice>>
+           ELSE \E c \in {"disk", "mine"} :       \* unsaved edits: ask
+                /\ choice' = c
+                /\ IF c = "disk"
+                     THEN /\ disk' = disk \cup {"ext"}
+                          /\ canvas' = disk'       \* reload
+                          /\ timer' = FALSE        \* drop the pending write
+                     ELSE /\ disk' = canvas        \* write my drawing now
+                          /\ timer' = FALSE
+                          /\ UNCHANGED canvas
     /\ UNCHANGED userDone
 
 \* The user draws element "user" on the canvas.
 Edit ==
     /\ ~userDone
     /\ userDone' = TRUE
-    /\ userAfterExt' = TRUE
     /\ canvas' = canvas \cup {"user"}
     /\ timer' = TRUE
-    /\ UNCHANGED <<disk, extDone>>
+    /\ UNCHANGED <<disk, extDone, choice>>
 
 \* Debounced autosave writes the whole canvas scene over the file.
 Fire ==
     /\ timer
     /\ timer' = FALSE
     /\ disk' = canvas
-    /\ UNCHANGED <<canvas, extDone, userDone, userAfterExt>>
+    /\ UNCHANGED <<canvas, extDone, userDone, choice>>
 
 Next == ExternalWrite \/ Edit \/ Fire
 
 Spec == Init /\ [][Next]_vars
 
-\* An external change is never silently overwritten by autosave.
-ExternalKept == extDone => "ext" \in disk
+\* An external change is only overwritten if the user chose "keep my drawing".
+ExternalKept == (extDone /\ choice # "mine") => "ext" \in disk
 
-\* An edit made after the last external change reaches the file once autosave settles.
-UserKept == (userDone /\ userAfterExt /\ ~timer) => "user" \in disk
+\* The user's edit reaches the file once autosave settles, unless the user chose
+\* "load from disk".
+UserKept == (userDone /\ ~timer /\ choice # "disk") => "user" \in disk
 =============================================================================

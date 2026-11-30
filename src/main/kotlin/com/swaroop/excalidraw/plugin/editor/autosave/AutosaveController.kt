@@ -107,6 +107,13 @@ class AutosaveController(
         }
     }
 
+    /** Runs a pending debounced write now instead of waiting for the debounce. */
+    fun flushNow() {
+        if (disposed || !writePending) return
+        scheduler.cancel()
+        runWrite()
+    }
+
     /**
      * Forgets the loaded scene before the file is reloaded into the canvas: drops a
      * pending write (the stale canvas must not overwrite the new file content), clears
