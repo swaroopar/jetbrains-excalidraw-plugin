@@ -429,7 +429,9 @@ class ExcalidrawFileEditor private constructor(
         onModifiedChanged = { isModifiedNow ->
             propertyChangeSupport.firePropertyChange(FileEditor.getPropModified(), !isModifiedNow, isModifiedNow)
         },
-        write = { json, onResult -> document.save(file, json, bridge, onResult) }
+        write = { json, onResult -> document.save(file, json, bridge, onResult) },
+        // On close the browser may already be disposed (children dispose first).
+        closeWrite = { scene -> document.saveWithoutBrowser(file, scene) }
     )
 
     /**

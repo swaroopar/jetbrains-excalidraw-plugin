@@ -35,6 +35,12 @@ interface SceneDocument {
      * bridge round-trip (PNG re-export).
      */
     fun save(file: VirtualFile, scene: Scene, bridge: ExcalidrawJsBridge, onResult: (SceneSaveResult) -> Unit)
+
+    /**
+     * Persists [scene] synchronously without the browser — used when the editor closes
+     * and the bridge may already be disposed (specs/tla/CloseFlush.tla).
+     */
+    fun saveWithoutBrowser(file: VirtualFile, scene: Scene): SceneSaveResult
 }
 
 /** Outcome of a [SceneDocument.load] call. */

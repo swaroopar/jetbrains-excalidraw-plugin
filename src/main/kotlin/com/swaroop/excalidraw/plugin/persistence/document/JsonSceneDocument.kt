@@ -39,7 +39,12 @@ class JsonSceneDocument(
         bridge: ExcalidrawJsBridge,
         onResult: (SceneSaveResult) -> Unit
     ) {
+        onResult(saveWithoutBrowser(file, scene))
+    }
+
+    /** Plain JSON never needs the browser to save. */
+    override fun saveWithoutBrowser(file: VirtualFile, scene: Scene): SceneSaveResult {
         persistenceService.writeScene(file, scene)
-        onResult(SceneSaveResult.Saved)
+        return SceneSaveResult.Saved
     }
 }

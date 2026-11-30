@@ -20,12 +20,15 @@ import com.swaroop.excalidraw.plugin.persistence.document.SceneSaveResult
  * @param debounceMs delay between the last scene change and the write it triggers.
  * @param onModifiedChanged invoked exactly on each false↔true transition of [isModified].
  * @param write persists a [Scene]; reports [SceneSaveResult] back via its callback.
+ * @param closeWrite synchronous write used by [dispose] when the editor closes with
+ *   unsaved edits — must not need the browser (null: fall back to [write]).
  */
 class AutosaveController(
     private val scheduler: Scheduler,
     private val debounceMs: Long,
     private val onModifiedChanged: (Boolean) -> Unit,
-    private val write: (scene: Scene, onResult: (SceneSaveResult) -> Unit) -> Unit
+    private val write: (scene: Scene, onResult: (SceneSaveResult) -> Unit) -> Unit,
+    private val closeWrite: ((Scene) -> Unit)? = null
 ) {
 
     companion object {
@@ -130,17 +133,25 @@ class AutosaveController(
     }
 
     /**
-     * Flushes a pending debounced write immediately (so closing the editor within the
-     * debounce window does not lose the last edit), then cancels the scheduler; further
-     * [onSceneChanged]/writes become no-ops. Idempotent.
+     * Writes unsaved edits immediately (so closing the editor within the debounce window,
+     * or while an async save is still in flight, does not lose the last edit), then
+     * cancels the scheduler; further [onSceneChanged]/writes become no-ops. Idempotent.
      *
-     * The flush is best-effort for formats whose save needs the browser (PNG re-export):
-     * by the time the editor is disposed the bridge may already be gone.
+     * Uses [closeWrite] when given: by the time the editor is disposed the browser that
+     * an async (PNG) save needs may already be gone (specs/tla/CloseFlush.tla).
      */
     fun dispose() {
         if (disposed) return
         scheduler.cancel()
-        if (writePending) runWrite()
+        val unsaved = writePending || modified
+        val scene = currentScene
+        val close = closeWrite
+        when {
+            !unsaved || scene == null -> Unit
+            close != null -> close(scene)
+            writePending -> runWrite()
+        }
+        writePending = false
         disposed = true
     }
 

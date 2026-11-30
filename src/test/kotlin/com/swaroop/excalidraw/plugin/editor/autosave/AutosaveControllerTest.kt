@@ -282,4 +282,28 @@ class AutosaveControllerTest {
         pendingResults.removeAt(0)(SceneSaveResult.Saved)
         assertFalse(controller.isModified)
     }
+
+    // -------------------------------------------------------------------------
+    // Close write without the browser (specs/tla/CloseFlush.tla)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `dispose writes through closeWrite, also when an async save is still in flight`() {
+        val scheduler = ManualScheduler()
+        val closeWrites = mutableListOf<Scene>()
+        val controller = AutosaveController(
+            scheduler = scheduler,
+            debounceMs = 500L,
+            onModifiedChanged = { },
+            write = { _, _ -> /* async save that never completes: the browser is closing */ },
+            closeWrite = { closeWrites.add(it) }
+        )
+        controller.arm(sceneOf())
+        controller.onSceneChanged(sceneOf("a"))
+        scheduler.flush()   // save of "a" in flight, nothing pending
+
+        controller.dispose()
+
+        assertEquals(listOf(sceneOf("a").contentKey()), closeWrites.map { it.contentKey() })
+    }
 }

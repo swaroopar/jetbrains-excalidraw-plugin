@@ -39,14 +39,19 @@ implemented now. Each fix has a unit test that failed before it (see commits).
 ### Bugs found and how they were fixed
 
 1. **Lost edit on close.** `dispose()` cancelled the 500 ms debounce.
-   Fix: `AutosaveController.dispose()` flushes the pending write once. Best-effort
-   for `.excalidraw.png` (the browser may already be disposed).
+   Fix: `AutosaveController.dispose()` writes unsaved edits once, without the browser
+   (already disposed by then): `.excalidraw` via the Document, `.excalidraw.png` by
+   embedding the scene into the existing image in Kotlin (`PngSceneEmbedder`, checked
+   against Excalidraw's own PNG decoding in `png-metadata.test.js`).
 2. **Lost / rolled-back PNG saves.** `pngExported` had one overwritable callback slot.
    Fix: the bridge keeps one request in flight per result type
    (`SerialRequestChannel`); `PngSceneDocument` merges queued saves into the newest.
+   Requests carry an id the page echoes back and time out after 60 s, so a page that
+   never answers cannot block later saves, and a late answer is dropped.
 3. **External changes overwritten.** The canvas was read once.
    Fix: a VFS listener reloads the canvas on changes not made by the editor
-   (`OwnWriteTracker`); the pending save is dropped; the external version wins.
+   (`OwnWriteTracker`). With unsaved edits the user is asked: Load from Disk or Keep
+   My Drawing. Nothing is lost without the user choosing it.
 4. **Bridge calls before React mounted.** `loadEnd` does not guarantee
    `window.__excalidraw*__` exist (React 19 renders later).
    Fix: the page posts `ready`; the editor loads only then (plus a probe for a page
@@ -60,6 +65,5 @@ implemented now. Each fix has a unit test that failed before it (see commits).
    `error` on failure, and a failed export writes nothing.
 
 TLA+ has no clock, so a trace shows that an ordering is *possible*, not that it is
-likely. The JS changes (`index.jsx`) have no automated tests (no JS test runner in
-the project); they are covered by the Kotlin bridge contract tests and need a manual
-check in a real IDE.
+likely. The JS side of the bridge (`excalidraw-bundle/src/bridge.js`) is covered by
+Vitest (`npm test`, also run by `./gradlew test`).

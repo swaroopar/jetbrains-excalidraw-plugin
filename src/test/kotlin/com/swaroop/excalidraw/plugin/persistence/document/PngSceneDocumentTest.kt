@@ -259,4 +259,35 @@ class PngSceneDocumentTest {
             "a render of the old canvas must not overwrite the reloaded file (specs/tla/ExternalChange.tla)")
         assertEquals(listOf<SceneSaveResult>(SceneSaveResult.Skipped), results)
     }
+
+    // -------------------------------------------------------------------------
+    // Saving without the browser (editor closing, specs/tla/CloseFlush.tla)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `saveWithoutBrowser embeds the scene into the existing png in Kotlin`() {
+        val persistence = RecordingPersistenceService()
+        val bridge = ExcalidrawJsBridge.createForTest(injector = { })
+        val file = StubVirtualFile("scene.excalidraw.png", com.swaroop.excalidraw.plugin.persistence.PngSceneEmbedderTest.BASE_PNG)
+        val document = PngSceneDocument(persistence)
+        document.load(file, bridge) { }
+        bridge.simulatePngExtracted("""{"type":"pngExtracted","error":"No Excalidraw scene found"}""")
+
+        val result = document.saveWithoutBrowser(file, sceneWith("closing"))
+
+        assertEquals(SceneSaveResult.Saved, result)
+        val written = java.util.Base64.getDecoder().decode(persistence.lastWrittenBase64)
+        assertTrue(com.swaroop.excalidraw.plugin.persistence.PngSceneEmbedder.extract(written)!!.contains("closing"))
+    }
+
+    @Test
+    fun `saveWithoutBrowser before extraction writes nothing`() {
+        val persistence = RecordingPersistenceService()
+        val file = StubVirtualFile("scene.excalidraw.png", com.swaroop.excalidraw.plugin.persistence.PngSceneEmbedderTest.BASE_PNG)
+
+        val result = PngSceneDocument(persistence).saveWithoutBrowser(file, sceneWith("x"))
+
+        assertEquals(SceneSaveResult.Skipped, result)
+        assertEquals(0, persistence.writePngSceneCallCount)
+    }
 }

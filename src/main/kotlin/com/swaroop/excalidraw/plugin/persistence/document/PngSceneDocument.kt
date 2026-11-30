@@ -5,6 +5,7 @@ import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.vfs.VirtualFile
 import com.swaroop.excalidraw.plugin.bridge.ExcalidrawJsBridge
+import com.swaroop.excalidraw.plugin.persistence.PngSceneEmbedder
 import com.swaroop.excalidraw.plugin.persistence.ScenePersistence
 import com.swaroop.excalidraw.plugin.persistence.Scene
 import com.swaroop.excalidraw.plugin.settings.ExcalidrawExtensionSettings
@@ -123,6 +124,23 @@ class PngSceneDocument(
         }
         superseded?.onResult?.invoke(SceneSaveResult.Skipped)
         if (startNow) startExport(request)
+    }
+
+    /**
+     * Writes [scene] into the existing PNG in Kotlin ([PngSceneEmbedder]): the scene that
+     * re-opens is up to date; the image keeps its old pixels until the next normal save.
+     * Skipped before extraction (same gate as [save]); Failed if the file is not a PNG.
+     */
+    override fun saveWithoutBrowser(file: VirtualFile, scene: Scene): SceneSaveResult {
+        if (!extracted) return SceneSaveResult.Skipped
+        return try {
+            val png = PngSceneEmbedder.embed(file.contentsToByteArray(), scene.toCanonicalJson())
+            persistenceService.writePngScene(file, java.util.Base64.getEncoder().encodeToString(png))
+            SceneSaveResult.Saved
+        } catch (e: IllegalArgumentException) {
+            LOG.warn("PngSceneDocument: cannot embed the scene into '${file.path}' on close: ${e.message}")
+            SceneSaveResult.Failed(e.message ?: "not a PNG")
+        }
     }
 
     private fun startExport(request: PendingSave) {
