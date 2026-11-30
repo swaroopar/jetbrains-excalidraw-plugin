@@ -23,8 +23,10 @@ class JsonSceneDocument(
             val scene = persistenceService.readSceneOrNew(file)
             bridge.installReturnChannel()
             bridge.installClipboardBridge()
-            bridge.loadScene(scene)
-            onResult(SceneLoadResult.LoadedAwaitingEcho)
+            // Arm only once the page confirms the scene is on the canvas: edits made
+            // before that are replaced by the load and must not be autosaved over the
+            // file (specs/tla/LoadRace.tla).
+            bridge.loadScene(scene) { onResult(SceneLoadResult.LoadedAwaitingEcho) }
         } catch (ex: ExcalidrawParseException) {
             val message = ex.message ?: "Cannot parse Excalidraw file '${ex.filePath}'"
             onResult(SceneLoadResult.Failed(message))
@@ -37,7 +39,12 @@ class JsonSceneDocument(
         bridge: ExcalidrawJsBridge,
         onResult: (SceneSaveResult) -> Unit
     ) {
+        onResult(saveWithoutBrowser(file, scene))
+    }
+
+    /** Plain JSON never needs the browser to save. */
+    override fun saveWithoutBrowser(file: VirtualFile, scene: Scene): SceneSaveResult {
         persistenceService.writeScene(file, scene)
-        onResult(SceneSaveResult.Saved)
+        return SceneSaveResult.Saved
     }
 }

@@ -275,4 +275,49 @@ class ExcalidrawExporterTest {
             "plugin.xml must contain ExportPngAction class reference"
         )
     }
+    // -------------------------------------------------------------------------
+    // Overlapping exports (specs/tla/ExportSlot.tla: RightContent, AllWritten)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `overlapping exports each write their own result to their own file`() {
+        val injectedJs = mutableListOf<String>()
+        val written = mutableMapOf<String, String>()
+        val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> injectedJs.add(js) })
+        val exporter = ExcalidrawExporter.createForTest(
+            writeBytes = { file: VirtualFile, bytes: ByteArray -> written[file.name] = String(bytes) }
+        )
+
+        exporter.exportDrawing("svg", 1.0, bridge, StubVirtualFile("a.svg"))
+        exporter.exportDrawing("png", 1.0, bridge, StubVirtualFile("b.png"))
+
+        assertEquals(1, injectedJs.count { it.contains("__excalidrawExport__") },
+            "only one export may be in flight at a time")
+
+        bridge.simulateExportResult("""{"type":"exportResult","format":"svg","data":"<svg/>"}""")
+        assertEquals(2, injectedJs.count { it.contains("__excalidrawExport__") },
+            "the queued export starts after the first result")
+        bridge.simulateExportResult("""{"type":"exportResult","format":"png","data":"UE5H"}""")
+
+        assertEquals("<svg/>", written["a.svg"], "a.svg must get the SVG export")
+        assertEquals("PNG", written["b.png"], "b.png must get the PNG export")
+    }
+
+    @Test
+    fun `a failed export does not block the next one`() {
+        val injectedJs = mutableListOf<String>()
+        val written = mutableMapOf<String, String>()
+        val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> injectedJs.add(js) })
+        val exporter = ExcalidrawExporter.createForTest(
+            writeBytes = { file: VirtualFile, bytes: ByteArray -> written[file.name] = String(bytes) }
+        )
+
+        exporter.exportDrawing("svg", 1.0, bridge, StubVirtualFile("a.svg"))
+        bridge.simulateExportResult("""{"type":"exportResult","format":"svg","data":"","error":"boom"}""")
+        exporter.exportDrawing("svg", 1.0, bridge, StubVirtualFile("c.svg"))
+        bridge.simulateExportResult("""{"type":"exportResult","format":"svg","data":"<svg/>"}""")
+
+        assertFalse(written.containsKey("a.svg"), "a failed export must not write a file")
+        assertEquals("<svg/>", written["c.svg"])
+    }
 }

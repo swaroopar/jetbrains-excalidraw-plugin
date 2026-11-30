@@ -75,6 +75,8 @@ class ExcalidrawFileEditorEditTest {
         // can arrive (plain JSON has no separate round-trip, so this always settles
         // synchronously before onSceneChanged could possibly be called).
         hostHandle.simulateLoadEnd()
+        bridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
+        bridge.simulateSceneLoaded()  // page applied the scene (JSON load ack)
         // Establish the unedited baseline (mirrors the initial onChange Excalidraw
         // fires when a scene loads), so subsequent distinct payloads count as real
         // edits. Uses an element type none of the test payloads use.

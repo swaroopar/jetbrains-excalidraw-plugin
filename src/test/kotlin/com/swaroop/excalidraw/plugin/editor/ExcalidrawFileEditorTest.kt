@@ -83,6 +83,7 @@ class ExcalidrawFileEditorTest {
 
         // Trigger the loadEnd callback (simulates JCEF page-load complete)
         stubHostHandle.simulateLoadEnd()
+        stubBridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // AC-E1-01: bridge.loadScene must have been called with correct scene
         assertTrue(capturedJs.isNotEmpty(), "bridge.loadScene must produce JS injection after loadEnd")
 
@@ -123,6 +124,7 @@ class ExcalidrawFileEditorTest {
         )
 
         stubHostHandle.simulateLoadEnd()
+        stubBridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         assertTrue(capturedJs.isNotEmpty(), "No JS injected after loadEnd")
         // The fixture contains el1 — the serialised payload must carry it
         val js = capturedJs.last()
@@ -165,6 +167,7 @@ class ExcalidrawFileEditorTest {
 
         // Must not throw — ExcalidrawParseException is caught internally (AC-E1-02)
         stubHostHandle.simulateLoadEnd()
+        stubBridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // Notifier called exactly once with non-blank message
         assertEquals(1, notifierCalls.size,
             "notifier must be called exactly once when parse fails (AC-E1-02)")
@@ -172,8 +175,8 @@ class ExcalidrawFileEditorTest {
             "notifier message must not be blank")
 
         // bridge.loadScene must NOT have been called for corrupt input
-        assertTrue(capturedJs.isEmpty(),
-            "bridge.loadScene must NOT be called for corrupt fixture input")
+        assertTrue(capturedJs.none { it.contains(ExcalidrawJsBridge.LOAD_SCENE_FN) },
+            "bridge.loadScene must NOT be called for corrupt fixture input: $capturedJs")
 
         editor.dispose()
     }
@@ -189,15 +192,17 @@ class ExcalidrawFileEditorTest {
         val stubHostHandle = FakeCefBrowserHandle()
         val stubHost = ExcalidrawJcefHost.createForTest(stubHostHandle)
 
+        val stubBridge = ExcalidrawJsBridge.createForTest(injector = { _ -> })
         val editor = ExcalidrawFileEditor.createForTest(
             file = file,
             jcefHost = stubHost,
-            bridge = ExcalidrawJsBridge.createForTest(injector = { _ -> }),
+            bridge = stubBridge,
             persistenceService = ExcalidrawPersistenceService(),
             notifier = { _ -> }
         )
 
         stubHostHandle.simulateLoadEnd()
+        stubBridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // No writes via getOutputStream (close-captured)
         assertTrue(file.capturedWrites.isEmpty(),
             "VirtualFile must not be written when parse fails (AD-03)")
@@ -220,15 +225,17 @@ class ExcalidrawFileEditorTest {
         val stubHostHandle = FakeCefBrowserHandle()
         val stubHost = ExcalidrawJcefHost.createForTest(stubHostHandle)
 
+        val stubBridge = ExcalidrawJsBridge.createForTest(injector = { _ -> })
         val editor = ExcalidrawFileEditor.createForTest(
             file = file,
             jcefHost = stubHost,
-            bridge = ExcalidrawJsBridge.createForTest(injector = { _ -> }),
+            bridge = stubBridge,
             persistenceService = ExcalidrawPersistenceService(),
             notifier = { _ -> }
         )
 
         stubHostHandle.simulateLoadEnd()
+        stubBridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // Dispose must be safe regardless of whether loadEnd triggered an error
         editor.dispose()
     }
@@ -265,6 +272,7 @@ class ExcalidrawFileEditorTest {
         )
 
         stubHostHandle.simulateLoadEnd()
+        stubBridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         // At least two JS injections: channel definition + loadScene call
         assertTrue(injectedJs.size >= 2,
             "loadEnd must inject at least the return channel and loadScene; got: $injectedJs")
@@ -320,6 +328,7 @@ class ExcalidrawFileEditorTest {
         )
 
         stubHostHandle.simulateLoadEnd()
+        stubBridge.simulatePageReady()  // React mounted (see PageReadyHandshakeTest)
         injectedJs.clear()
 
         editor.selectNotify()

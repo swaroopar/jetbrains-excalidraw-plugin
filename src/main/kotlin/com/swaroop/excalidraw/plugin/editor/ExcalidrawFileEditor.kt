@@ -11,9 +11,14 @@ import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.fileEditor.FileEditorStateLevel
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.swaroop.excalidraw.plugin.bridge.ExcalidrawJsBridge
 import com.swaroop.excalidraw.plugin.editor.autosave.AlarmScheduler
 import com.swaroop.excalidraw.plugin.editor.autosave.AutosaveController
@@ -25,6 +30,7 @@ import com.swaroop.excalidraw.plugin.library.LibraryImport
 import com.swaroop.excalidraw.plugin.persistence.ExcalidrawLibraryService
 import com.swaroop.excalidraw.plugin.persistence.ExcalidrawParseException
 import com.swaroop.excalidraw.plugin.persistence.ExcalidrawPersistenceService
+import com.swaroop.excalidraw.plugin.persistence.OwnWriteTracker
 import com.swaroop.excalidraw.plugin.persistence.ScenePersistence
 import com.swaroop.excalidraw.plugin.persistence.Scene
 import com.swaroop.excalidraw.plugin.persistence.document.JsonSceneDocument
@@ -73,7 +79,7 @@ import javax.swing.JPanel
  * @param jcefHost JCEF browser wrapper. Injected to allow test-mode operation without
  *   a real JBCefBrowser runtime.
  * @param bridge Typed JS-Kotlin bridge. Injected for the same testability reason.
- * @param persistenceService Service for reading and parsing the VirtualFile content.
+ * @param ownWrites Persistence (read/parse/write) wrapped to mark the editor's own writes.
  * @param notifier Hook called with a human-readable error message when
  *   [ExcalidrawParseException] is caught. In production this fires a real IDE notification
  *   balloon; in test mode it is a lambda the test can inspect (AC-E1-02).
@@ -93,7 +99,8 @@ class ExcalidrawFileEditor private constructor(
      * consumers outside the `com.swaroop.excalidraw.plugin` module.
      */
     internal val bridge: ExcalidrawJsBridge,
-    private val persistenceService: ScenePersistence,
+    /** All writes go through this, so the VFS listener can tell own saves from external changes. */
+    private val ownWrites: OwnWriteTracker,
     /**
      * Owns load/save for this file's on-disk scene format (plain JSON vs
      * scene-embedded PNG) — see [SceneDocument]. Chosen once, in the factory
@@ -123,11 +130,46 @@ class ExcalidrawFileEditor private constructor(
      * Null in existing tests that do not exercise theme integration, preserving their
      * [capturedJs] assertions without unexpected `__excalidrawSetTheme__` injections.
      */
-    private val themeController: ExcalidrawThemeController?
+    private val themeController: ExcalidrawThemeController?,
+    /**
+     * Asked (on the EDT) when the file changed outside the editor while the canvas has
+     * unsaved edits. A dialog in production; a fixed answer in tests.
+     */
+    private val externalConflict: () -> ExternalConflictChoice
 ) : UserDataHolderBase(), FileEditor {
 
     companion object {
         private val LOG: Logger = Logger.getInstance(ExcalidrawFileEditor::class.java)
+
+        /**
+         * True if [events] contain a content change of [file] made outside this editor.
+         * The editor's own saves fire their VFS event synchronously while
+         * [ownWriteInProgress] is true (see [OwnWriteTracker]).
+         */
+        /** Production conflict prompt: modal dialog on the EDT. */
+        private fun askExternalConflict(project: Project, file: VirtualFile): ExternalConflictChoice {
+            val answer = Messages.showYesNoDialog(
+                project,
+                "'${file.name}' was changed outside the editor, and the drawing has edits " +
+                    "that are not saved yet.",
+                "File Changed on Disk",
+                "Load from Disk",
+                "Keep My Drawing",
+                Messages.getWarningIcon()
+            )
+            return if (answer == Messages.YES) {
+                ExternalConflictChoice.LOAD_FROM_DISK
+            } else {
+                ExternalConflictChoice.KEEP_MINE
+            }
+        }
+
+        internal fun isExternalChange(
+            events: List<VFileEvent>,
+            file: VirtualFile,
+            ownWriteInProgress: Boolean
+        ): Boolean =
+            !ownWriteInProgress && events.any { it is VFileContentChangeEvent && it.file == file }
 
         /**
          * Human-readable editor name shown in the IDE tab and "Open with" menu.
@@ -197,12 +239,14 @@ class ExcalidrawFileEditor private constructor(
             notifier: (String) -> Unit,
             scheduler: Scheduler?,
             themeController: ExcalidrawThemeController?,
-            wireLibraryBrowsing: Boolean
+            wireLibraryBrowsing: Boolean,
+            externalConflict: () -> ExternalConflictChoice
         ): ExcalidrawFileEditor {
+            val ownWrites = OwnWriteTracker(persistenceService)
             val document: SceneDocument = if (isExcalidrawPng(file.name)) {
-                PngSceneDocument(persistenceService)
+                PngSceneDocument(ownWrites)
             } else {
-                JsonSceneDocument(persistenceService)
+                JsonSceneDocument(ownWrites)
             }
 
             val editor = ExcalidrawFileEditor(
@@ -210,11 +254,12 @@ class ExcalidrawFileEditor private constructor(
                 file = file,
                 jcefHost = jcefHost,
                 bridge = bridge,
-                persistenceService = persistenceService,
+                ownWrites = ownWrites,
                 document = document,
                 notifier = notifier,
                 scheduler = scheduler,
-                themeController = themeController
+                themeController = themeController,
+                externalConflict = externalConflict
             )
 
             bridge.registerSceneChangeHandler(editor::onSceneChanged)
@@ -226,6 +271,7 @@ class ExcalidrawFileEditor private constructor(
             // AC-E4-02, task-05-007).
             themeController?.let { Disposer.register(editor, it) }
             editor.wireLoadEndCallback()
+            editor.reloadOnExternalChanges()
 
             if (wireLibraryBrowsing) {
                 // "Browse libraries" → LibraryImport owns the whole round-trip (chooser,
@@ -289,7 +335,8 @@ class ExcalidrawFileEditor private constructor(
                 notifier = notifier,
                 scheduler = null,
                 themeController = themeController,
-                wireLibraryBrowsing = true
+                wireLibraryBrowsing = true,
+                externalConflict = { askExternalConflict(project, file) }
             )
         }
 
@@ -336,7 +383,8 @@ class ExcalidrawFileEditor private constructor(
                 LOG.warn("ExcalidrawFileEditor [test-mode] parse error: $message")
             },
             scheduler: Scheduler? = null,
-            themeController: ExcalidrawThemeController? = null
+            themeController: ExcalidrawThemeController? = null,
+            externalConflict: () -> ExternalConflictChoice = { ExternalConflictChoice.LOAD_FROM_DISK }
         ): ExcalidrawFileEditor = assemble(
             project = null,
             file = file,
@@ -346,7 +394,8 @@ class ExcalidrawFileEditor private constructor(
             notifier = notifier,
             scheduler = scheduler,
             themeController = themeController,
-            wireLibraryBrowsing = false
+            wireLibraryBrowsing = false,
+            externalConflict = externalConflict
         )
     }
 
@@ -380,7 +429,9 @@ class ExcalidrawFileEditor private constructor(
         onModifiedChanged = { isModifiedNow ->
             propertyChangeSupport.firePropertyChange(FileEditor.getPropModified(), !isModifiedNow, isModifiedNow)
         },
-        write = { json, onResult -> document.save(file, json, bridge, onResult) }
+        write = { json, onResult -> document.save(file, json, bridge, onResult) },
+        // On close the browser may already be disposed (children dispose first).
+        closeWrite = { scene -> document.saveWithoutBrowser(file, scene) }
     )
 
     /**
@@ -433,45 +484,112 @@ class ExcalidrawFileEditor private constructor(
         jcefHost.addLoadEndListener {
             // AD-05: JCEF fires onLoadEnd on a JCEF-internal thread.
             // Route to EDT via invokeLater before touching VFS or UI.
-            val work: () -> Unit = {
-                // AD-04/AD-05: [document] owns the format-specific load protocol (plain
-                // JSON vs scene-embedded PNG, see SceneDocument); this call may complete
-                // synchronously (JSON) or after a bridge round-trip (PNG extraction).
-                var failed = false
-                document.load(file, bridge) { result ->
-                    when (result) {
-                        is SceneLoadResult.LoadedAndBaselined -> autosave.arm(result.scene)
-                        SceneLoadResult.LoadedAwaitingEcho -> {
-                            // The canvas will fire its own render/onChange echo once mounted;
-                            // that first onSceneChanged call establishes the baseline instead
-                            // (see the `baseline == null` branch there).
-                            autosave.awaitEcho()
-                        }
-                        is SceneLoadResult.Failed -> {
-                            // AD-03: invoke the notifier hook, do NOT write VirtualFile.
-                            // A09: only the human-readable message is surfaced — no stack trace.
-                            LOG.warn("ExcalidrawFileEditor: load error for '${file.path}': ${result.message}")
-                            notifier(result.message)
-                            failed = true
-                        }
+            runOnEdtOrNow {
+                // loadEnd only means "document loaded"; React mounts the app and defines
+                // window.__excalidraw*__ asynchronously after that. Wait for the page's
+                // ready message before pushing anything (specs/tla/LoadRace.tla). The probe
+                // covers a page that became ready before the return channel existed.
+                bridge.installReturnChannel()
+                bridge.onPageReady {
+                    if (!pageLoadStarted) {
+                        pageLoadStarted = true
+                        loadIntoReadyPage()
                     }
                 }
-                // AC-E4-01 timing: push the initial theme (and restore the library) right
-                // after triggering the load — for a synchronous format this runs after the
-                // callback above already fired; for an async format (PNG) it runs before the
-                // round-trip completes, matching __excalidrawSetTheme__'s availability once
-                // the page has rendered either way. Skipped entirely on a (synchronous) load
-                // failure, since nothing was pushed to the canvas to theme.
-                if (!failed) {
-                    themeController?.pushCurrentTheme()
-                    restorePersistedLibrary()
-                }
-                // Any other (unexpected) exception propagates to the EDT exception handler
-                // and surfaces as an IDE error dialog — intentional (A09: don't swallow unknowns).
+                bridge.installReadyProbe()
             }
-
-            runOnEdtOrNow(work)
         }
+    }
+
+    /**
+     * Subscribes to VFS changes for this editor's lifetime and reloads the canvas when
+     * the file changes outside the IDE (see [onExternalFileChange]). No-op without an
+     * Application (unit tests drive [onExternalFileChange] directly).
+     */
+    private fun reloadOnExternalChanges() {
+        val application = ApplicationManager.getApplication() ?: return
+        application.messageBus.connect(this).subscribe(
+            VirtualFileManager.VFS_CHANGES,
+            object : BulkFileListener {
+                override fun after(events: List<VFileEvent>) {
+                    // after() runs inside the VFS write action; reload outside it.
+                    if (isExternalChange(events, file, ownWrites.isWriting)) {
+                        application.invokeLater { onExternalFileChange() }
+                    }
+                }
+            }
+        )
+    }
+
+    /** Set (on the EDT) once the first ready message started the load. */
+    private var pageLoadStarted: Boolean = false
+
+    /**
+     * Pushes the file's scene (format-specific, via [document]), the theme and the
+     * persisted library into the page. Runs once, on the EDT, after the page is ready.
+     */
+    private fun loadIntoReadyPage() {
+        // AD-04/AD-05: [document] owns the format-specific load protocol (plain
+        // JSON vs scene-embedded PNG, see SceneDocument); this call may complete
+        // synchronously (JSON) or after a bridge round-trip (PNG extraction).
+        var failed = false
+        document.load(file, bridge) { result -> if (!applyLoadResult(result)) failed = true }
+        // AC-E4-01 timing: push the initial theme (and restore the library) right
+        // after triggering the load — for a synchronous format this runs after the
+        // callback above already fired; for an async format (PNG) it runs before the
+        // round-trip completes, matching __excalidrawSetTheme__'s availability once
+        // the page has rendered either way. Skipped entirely on a (synchronous) load
+        // failure, since nothing was pushed to the canvas to theme.
+        if (!failed) {
+            themeController?.pushCurrentTheme()
+            restorePersistedLibrary()
+        }
+        // Any other (unexpected) exception propagates to the EDT exception handler
+        // and surfaces as an IDE error dialog — intentional (A09: don't swallow unknowns).
+    }
+
+    /** Arms [autosave] for a successful load; reports a failed one. Returns false on failure. */
+    private fun applyLoadResult(result: SceneLoadResult): Boolean = when (result) {
+        is SceneLoadResult.LoadedAndBaselined -> {
+            autosave.arm(result.scene)
+            true
+        }
+        SceneLoadResult.LoadedAwaitingEcho -> {
+            // The canvas will fire its own render/onChange echo once mounted;
+            // that first onSceneChanged call establishes the baseline instead
+            // (see the `baseline == null` branch there).
+            autosave.awaitEcho()
+            true
+        }
+        is SceneLoadResult.Failed -> {
+            // AD-03: invoke the notifier hook, do NOT write VirtualFile.
+            // A09: only the human-readable message is surfaced — no stack trace.
+            LOG.warn("ExcalidrawFileEditor: load error for '${file.path}': ${result.message}")
+            notifier(result.message)
+            false
+        }
+    }
+
+    /**
+     * The file changed outside this editor (git checkout/pull, another tool). Without
+     * unsaved edits, reload it into the canvas. With unsaved edits, ask the user
+     * ([externalConflict]): reload (dropping the pending autosave of the old canvas) or
+     * keep the drawing and write it now (specs/tla/ExternalChange.tla). No-op before the
+     * page loaded (the first load reads the new content anyway).
+     *
+     * Called on the EDT by the VFS listener wired in [assemble].
+     */
+    internal fun onExternalFileChange() {
+        if (isDisposed || !pageLoadStarted) return
+        if (autosave.isModified && externalConflict() == ExternalConflictChoice.KEEP_MINE) {
+            // The user chose their drawing: write it now, over the external change.
+            LOG.info("ExcalidrawFileEditor: '${file.path}' changed outside the editor — keeping the drawing")
+            autosave.flushNow()
+            return
+        }
+        LOG.info("ExcalidrawFileEditor: '${file.path}' changed outside the editor — reloading")
+        autosave.reset()
+        document.load(file, bridge) { result -> applyLoadResult(result) }
     }
 
     // -------------------------------------------------------------------------

@@ -20,12 +20,15 @@ import com.swaroop.excalidraw.plugin.persistence.document.SceneSaveResult
  * @param debounceMs delay between the last scene change and the write it triggers.
  * @param onModifiedChanged invoked exactly on each false↔true transition of [isModified].
  * @param write persists a [Scene]; reports [SceneSaveResult] back via its callback.
+ * @param closeWrite synchronous write used by [dispose] when the editor closes with
+ *   unsaved edits — must not need the browser (null: fall back to [write]).
  */
 class AutosaveController(
     private val scheduler: Scheduler,
     private val debounceMs: Long,
     private val onModifiedChanged: (Boolean) -> Unit,
-    private val write: (scene: Scene, onResult: (SceneSaveResult) -> Unit) -> Unit
+    private val write: (scene: Scene, onResult: (SceneSaveResult) -> Unit) -> Unit,
+    private val closeWrite: ((Scene) -> Unit)? = null
 ) {
 
     companion object {
@@ -53,6 +56,10 @@ class AutosaveController(
 
     @Volatile
     private var disposed: Boolean = false
+
+    /** A debounced write is scheduled and has not run yet. */
+    @Volatile
+    private var writePending: Boolean = false
 
     val isModified: Boolean
         get() = modified
@@ -103,24 +110,72 @@ class AutosaveController(
         }
     }
 
-    /** Cancels any pending debounced write; further [onSceneChanged]/writes become no-ops. */
-    fun dispose() {
-        disposed = true
+    /** Runs a pending debounced write now instead of waiting for the debounce. */
+    fun flushNow() {
+        if (disposed || !writePending) return
         scheduler.cancel()
+        runWrite()
+    }
+
+    /**
+     * Forgets the loaded scene before the file is reloaded into the canvas: drops a
+     * pending write (the stale canvas must not overwrite the new file content), clears
+     * the baseline and the modified flag, and stops processing events until the reload
+     * arms the controller again via [arm]/[awaitEcho] (specs/tla/ExternalChange.tla).
+     */
+    fun reset() {
+        scheduler.cancel()
+        writePending = false
+        ready = false
+        currentScene = null
+        baselineKey = null
+        setModified(false)
+    }
+
+    /**
+     * Writes unsaved edits immediately (so closing the editor within the debounce window,
+     * or while an async save is still in flight, does not lose the last edit), then
+     * cancels the scheduler; further [onSceneChanged]/writes become no-ops. Idempotent.
+     *
+     * Uses [closeWrite] when given: by the time the editor is disposed the browser that
+     * an async (PNG) save needs may already be gone (specs/tla/CloseFlush.tla).
+     */
+    fun dispose() {
+        if (disposed) return
+        scheduler.cancel()
+        val unsaved = writePending || modified
+        val scene = currentScene
+        val close = closeWrite
+        when {
+            !unsaved || scene == null -> Unit
+            close != null -> close(scene)
+            writePending -> runWrite()
+        }
+        writePending = false
+        disposed = true
     }
 
     private fun scheduleWrite() {
+        writePending = true
         scheduler.schedule(debounceMs) {
             if (disposed) return@schedule
-            val scene = currentScene ?: return@schedule
-            write(scene) { result ->
-                if (disposed) return@write
-                when (result) {
-                    SceneSaveResult.Saved -> setModified(false)
-                    is SceneSaveResult.Failed ->
-                        LOG.warn("AutosaveController: save failed: ${result.message}")
-                    SceneSaveResult.Skipped -> { /* expected, silent no-op */ }
-                }
+            runWrite()
+        }
+    }
+
+    private fun runWrite() {
+        writePending = false
+        val scene = currentScene ?: return
+        val writtenKey = scene.contentKey()
+        write(scene) { result ->
+            if (disposed) return@write
+            when (result) {
+                // Only clear the flag if no newer edit arrived while an async save
+                // (PNG re-export) was in flight (specs/tla/PngAutosave.tla, ModifiedHonest).
+                SceneSaveResult.Saved -> if (writtenKey == baselineKey) setModified(false)
+                is SceneSaveResult.Failed ->
+                    LOG.warn("AutosaveController: save failed: ${result.message}")
+                SceneSaveResult.Skipped -> { /* expected, silent no-op */ }
             }
         }
     }

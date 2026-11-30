@@ -35,7 +35,7 @@ class ExcalidrawJsBridgeExportTest {
         var callCount = 0
 
         val bridge = ExcalidrawJsBridge.createForTest(injector = { _ -> })
-        bridge.registerExportResultCallback { result ->
+        bridge.exportCanvas("svg", 1.0) { result ->
             callCount++
             receivedResult = result
         }
@@ -52,16 +52,15 @@ class ExcalidrawJsBridgeExportTest {
     }
 
     /**
-     * After the first simulateExportResult invocation the callback slot must be
-     * null (one-shot callback). A second simulateExportResult must NOT call the
-     * callback again.
+     * Each export's callback fires once: a second, unrequested exportResult must NOT
+     * call it again.
      */
     @Test
-    fun `callback is one-shot - slot is null after first invocation`() {
+    fun `callback is one-shot - not called again by an unrequested result`() {
         var callCount = 0
 
         val bridge = ExcalidrawJsBridge.createForTest(injector = { _ -> })
-        bridge.registerExportResultCallback { _ ->
+        bridge.exportCanvas("svg", 1.0) { _ ->
             callCount++
         }
 
@@ -77,19 +76,19 @@ class ExcalidrawJsBridgeExportTest {
     }
 
     /**
-     * requestExport("svg", 1.0) must inject a JS string that:
+     * exportCanvas("svg", 1.0) must inject a JS string that:
      * - Contains "__excalidrawExport__" (the export function name constant).
      * - Contains the encoded "svg" format string.
      * - Does NOT contain "eval(" (OWASP A03).
      */
     @Test
-    fun `requestExport svg injects JS with excalidrawExport and svg without eval`() {
+    fun `exportCanvas svg injects JS with excalidrawExport and svg without eval`() {
         val injectedJs = mutableListOf<String>()
         val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> injectedJs.add(js) })
 
-        bridge.requestExport("svg", 1.0)
+        bridge.exportCanvas("svg", 1.0) { }
 
-        assertTrue(injectedJs.isNotEmpty(), "requestExport must produce at least one JS injection")
+        assertTrue(injectedJs.isNotEmpty(), "exportCanvas must produce at least one JS injection")
         val js = injectedJs.last()
 
         assertTrue(
@@ -107,26 +106,22 @@ class ExcalidrawJsBridgeExportTest {
     }
 
     /**
-     * After bridge.dispose(), registerExportResultCallback and requestExport
-     * must be no-ops:
+     * After bridge.dispose(), exportCanvas must be a no-op:
      * - No JS is injected.
      * - Callback is never called even if simulateExportResult is called.
      */
     @Test
-    fun `registerExportResultCallback and requestExport after dispose are no-ops`() {
+    fun `exportCanvas after dispose is a no-op`() {
         val injectedJs = mutableListOf<String>()
         var callCount = 0
 
         val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> injectedJs.add(js) })
         bridge.dispose()
 
-        // Registration must be no-op
-        bridge.registerExportResultCallback { _ -> callCount++ }
+        bridge.exportCanvas("svg", 1.0) { _ -> callCount++ }
+        bridge.simulateExportResult("""{"type":"exportResult","format":"svg","data":"<svg/>"}""")
 
-        // requestExport must be no-op (no injection)
-        bridge.requestExport("svg", 1.0)
-
-        assertTrue(injectedJs.isEmpty(), "requestExport must not inject after dispose")
+        assertTrue(injectedJs.isEmpty(), "exportCanvas must not inject after dispose")
         assertEquals(0, callCount, "callback must never be called after dispose")
     }
 }

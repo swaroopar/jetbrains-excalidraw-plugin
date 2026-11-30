@@ -4,80 +4,113 @@
 (*                                                                         *)
 (* Code mapped:                                                            *)
 (*   ExcalidrawFileEditor.wireLoadEndCallback -> JsonSceneDocument.load    *)
-(*   bridge.loadScene -> "window.__excalidrawLoadScene__(json);" (no check *)
-(*     that the function exists)                                           *)
+(*   bridge.loadScene -> "window.__excalidrawLoadScene__(json);"           *)
 (*   index.jsx: __excalidrawLoadScene__ is defined in useEffect and        *)
 (*     returns early when excalidrawAPIRef.current is null                 *)
-(*   AutosaveController.awaitEcho (armed right after load)                 *)
+(*   AutosaveController.awaitEcho: the first onChange after arming is the  *)
+(*     baseline (not an edit); later differing onChanges schedule a write  *)
 (*                                                                         *)
 (* loadEnd means "document loaded"; it does not wait for React to mount.   *)
-(* If the load call runs first, the canvas stays blank, autosave is armed, *)
-(* and the user's next edit writes a scene without the original elements. *)
 (*                                                                         *)
 (* A scene is abstracted to the set of element ids it contains.            *)
-(* Fixed = TRUE models:                                                     *)
-(*   - JS queues __excalidrawLoadScene__ until the Excalidraw API exists   *)
-(*   - autosave is armed only when JS acks "scene loaded" (like PNG's      *)
-(*     pngExtracted), not at loadEnd. Arming at loadEnd alone still fails: *)
-(*     TLC finds an edit + autosave before the scene reaches the canvas.   *)
+(* Fixed = FALSE: load + awaitEcho at loadEnd (code before the fix).       *)
+(* Fixed = TRUE : what the code does now --                               *)
+(*   - load only when the page posts "ready" (React mounted, API set)      *)
+(*   - awaitEcho only when JS acks "sceneLoaded" after applying the scene. *)
+(*   Arming at "ready" alone still fails: two edits + autosave can run     *)
+(*   before the queued loadScene executes.                                 *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS MaxEdits, Fixed
 
-VARIABLES loadEnd, apiReady, loadPending, armed, canvas, disk, timer, edits
+VARIABLES loadEnd, apiReady, started, loadPending, armed, baselined,
+          canvas, disk, timer, edits
 
-vars == <<loadEnd, apiReady, loadPending, armed, canvas, disk, timer, edits>>
+vars == <<loadEnd, apiReady, started, loadPending, armed, baselined,
+          canvas, disk, timer, edits>>
 
 Orig == 0   \* the element already in the file; user edits are 1..MaxEdits
 
 Init ==
     /\ loadEnd = FALSE
     /\ apiReady = FALSE
+    /\ started = FALSE
     /\ loadPending = FALSE
     /\ armed = FALSE
+    /\ baselined = FALSE
     /\ canvas = {}
     /\ disk = {Orig}
     /\ timer = FALSE
     /\ edits = 0
 
+\* The editor queues loadScene; before the fix it also armed (awaitEcho) here.
+StartLoad ==
+    /\ started' = TRUE
+    /\ loadPending' = TRUE
+    /\ armed' = ~Fixed
+
 Mount ==
     /\ ~apiReady
     /\ apiReady' = TRUE
-    /\ UNCHANGED <<loadEnd, loadPending, armed, canvas, disk, timer, edits>>
+    /\ UNCHANGED <<loadEnd, started, loadPending, armed, baselined, canvas, disk, timer, edits>>
 
-\* onLoadEnd: queue loadScene, then awaitEcho() arms the controller.
 LoadEnd ==
     /\ ~loadEnd
     /\ loadEnd' = TRUE
-    /\ loadPending' = TRUE
-    /\ armed' = ~Fixed
-    /\ UNCHANGED <<apiReady, canvas, disk, timer, edits>>
+    /\ IF Fixed
+         THEN UNCHANGED <<started, loadPending, armed>>   \* only return channel + probe
+         ELSE StartLoad
+    /\ UNCHANGED <<apiReady, baselined, canvas, disk, timer, edits>>
 
-\* The renderer runs window.__excalidrawLoadScene__(json).
+\* Fixed only: the page posts "ready" (or answers the probe) once mounted.
+PageReady ==
+    /\ Fixed
+    /\ loadEnd /\ apiReady /\ ~started
+    /\ StartLoad
+    /\ UNCHANGED <<loadEnd, apiReady, baselined, canvas, disk, timer, edits>>
+
+\* A canvas change reaches AutosaveController.onSceneChanged.
+OnChange(newCanvas) ==
+    /\ canvas' = newCanvas
+    /\ IF ~armed
+         THEN UNCHANGED <<baselined, timer>>
+         ELSE IF ~baselined
+                THEN /\ baselined' = TRUE        \* echo -> baseline, not an edit
+                     /\ UNCHANGED timer
+                ELSE /\ timer' = (newCanvas # canvas \/ timer)
+                     /\ UNCHANGED baselined
+
+\* The renderer runs window.__excalidrawLoadScene__(json); a no-op without the API.
+\* Fixed: it then posts "sceneLoaded" and Kotlin arms (awaitEcho) before the echo.
 RunLoadJs ==
     /\ loadPending
-    /\ Fixed => apiReady
     /\ loadPending' = FALSE
-    /\ canvas' = IF apiReady THEN disk ELSE canvas
-    /\ armed' = IF Fixed THEN TRUE ELSE armed   \* "sceneLoaded" ack
-    /\ UNCHANGED <<loadEnd, apiReady, disk, timer, edits>>
+    /\ IF Fixed
+         THEN /\ armed' = TRUE
+              /\ canvas' = disk
+              /\ baselined' = TRUE               \* the echo becomes the baseline
+              /\ UNCHANGED timer
+         ELSE /\ IF apiReady
+                   THEN OnChange(disk)
+                   ELSE UNCHANGED <<canvas, baselined, timer>>
+              /\ UNCHANGED armed
+    /\ UNCHANGED <<loadEnd, apiReady, started, disk, edits>>
 
 Edit ==
     /\ apiReady
     /\ edits < MaxEdits
     /\ edits' = edits + 1
-    /\ canvas' = canvas \cup {edits + 1}
-    /\ timer' = armed
-    /\ UNCHANGED <<loadEnd, apiReady, loadPending, armed, disk>>
+    /\ OnChange(canvas \cup {edits + 1})
+    /\ UNCHANGED <<loadEnd, apiReady, started, loadPending, armed, disk>>
 
 Fire ==
     /\ timer
     /\ timer' = FALSE
     /\ disk' = canvas
-    /\ UNCHANGED <<loadEnd, apiReady, loadPending, armed, canvas, edits>>
+    /\ UNCHANGED <<loadEnd, apiReady, started, loadPending, armed, baselined, canvas, edits>>
 
-Next == Mount \/ LoadEnd \/ RunLoadJs \/ Edit \/ Fire
+Next == Mount \/ LoadEnd \/ PageReady \/ RunLoadJs \/ Edit \/ Fire
 
 Spec == Init /\ [][Next]_vars
 

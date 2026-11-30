@@ -169,6 +169,23 @@ val buildWebBundle = tasks.register<Exec>("buildWebBundle") {
     outputs.dir("src/main/resources/webview")
 }
 
+// testWebBundle: runs the web bundle's Vitest unit tests (excalidraw-bundle/src/*.test.js),
+// which pin the JS side of the Kotlin<->JS bridge contract. Runs as part of `test`.
+// Depends on buildWebBundle so node_modules is installed (npm ci) first.
+val testWebBundle = tasks.register<Exec>("testWebBundle") {
+    group = "verification"
+    description = "Run the Excalidraw web bundle's Vitest unit tests."
+    dependsOn(buildWebBundle)
+    workingDir = file("excalidraw-bundle")
+    commandLine("sh", "-c", "npm test")
+    inputs.files(fileTree("excalidraw-bundle/src"))
+    inputs.file("excalidraw-bundle/package.json")
+    // Marker output so Gradle can skip the task when nothing changed.
+    val marker = layout.buildDirectory.file("test-results/web-bundle.ok")
+    outputs.file(marker)
+    doLast { marker.get().asFile.apply { parentFile.mkdirs(); writeText("ok") } }
+}
+
 tasks {
     // processResources depends on buildWebBundle so that the web assets are bundled
     // before they are copied into the plugin jar.
@@ -186,6 +203,7 @@ tasks {
     }
 
     test {
+        dependsOn(testWebBundle)
         useJUnitPlatform()
         systemProperty("user.dir", projectDir.absolutePath)
 

@@ -41,6 +41,11 @@ class JsonSceneDocumentTest {
 
         assertTrue(capturedJs.any { it.contains("__excalidrawLoadScene__") },
             "load must inject a loadScene call. Got: $capturedJs")
+        // Not armed until the page confirms it applied the scene (specs/tla/LoadRace.tla):
+        // edits made before that are replaced by the load and must not be autosaved.
+        assertEquals(null, result, "load must wait for the page's sceneLoaded ack")
+
+        bridge.simulateSceneChange("""{"type":"sceneLoaded"}""")
         assertEquals(SceneLoadResult.LoadedAwaitingEcho, result)
     }
 

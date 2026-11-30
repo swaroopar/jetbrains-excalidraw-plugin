@@ -22,36 +22,48 @@ TLA2TOOLS=~/.cache/tla/tla2tools.jar specs/tla/check.sh CloseFlush # one model
 Each failing property writes its counterexample to `specs/tla/trace-<Model>-<Property>.txt`
 (git-ignored). The script exits non-zero only if a `Fixed = TRUE` model fails or TLC errors.
 
-## Models and findings (2026-11-30)
+## Models and findings
 
-| Model | What it covers | Today (`Fixed = FALSE`) | Proposed fix (`Fixed = TRUE`) |
+`Fixed = FALSE` is the design before the fixes, `Fixed = TRUE` the design as
+implemented now. Each fix has a unit test that failed before it (see commits).
+
+| Model | What it covers | Before (`Fixed = FALSE`) | Now (`Fixed = TRUE`) |
 |---|---|---|---|
-| `PngAutosave` | `.excalidraw.png` extract gate, debounce, `pngExported` one-shot slot | `NeverWriteStale` passes (PR #20 gate holds). `QuiescentSaved`, `NoRollback`, `ModifiedHonest`, `EventuallyExtracted` **fail** | Request id per export, drop stale results, wait for API before extracting: all pass |
-| `CloseFlush` | Closing the editor with a pending debounced write | `NoLossOnClose` **fails** | Flush the pending write in `dispose()`: passes |
-| `ExternalChange` | File changed by git/another tool while open | `ExternalKept` **fails** | Reload/merge the canvas on a VFS/Document change: passes |
-| `LoadRace` | `loadEnd` vs React mount for `.excalidraw` | `OriginalKept` **fails** | Queue JS calls until the API exists **and** arm autosave on a "scene loaded" ack: passes (arming at `loadEnd` alone still fails) |
-| `ExportSlot` | Overlapping SVG/PNG exports | `RightContent`, `AllWritten` **fail** | Request id per export: passes |
-| `ThemeSync` | IDE theme → canvas, incl. Excalidraw's internal reset | `EventuallyInSync` **fails** | Wait for the page's ready signal: passes |
+| `PngAutosave` | `.excalidraw.png` extract gate, debounce, PNG re-embedding | `NeverWriteStale` passes (PR #20 gate holds). `QuiescentSaved`, `NoRollback`, `ModifiedHonest`, `EventuallyExtracted` fail | All pass |
+| `CloseFlush` | Closing the editor with a pending debounced write | `NoLossOnClose` fails | Passes |
+| `ExternalChange` | File changed by git/another tool while open | `ExternalKept` fails | Both pass |
+| `LoadRace` | `loadEnd` vs React mount for `.excalidraw` | `OriginalKept` fails | Passes |
+| `ExportSlot` | Overlapping SVG/PNG exports | `RightContent`, `AllWritten` fail | Both pass |
+| `ThemeSync` | IDE theme → canvas, incl. Excalidraw's internal reset | `EventuallyInSync` fails | Passes |
 
-### Root causes (6)
+### Bugs found and how they were fixed
 
-1. **No request id on `pngExported`** (`OneShotCallback` has one slot). With two PNG saves in
-   flight, the first result is written by the second callback and the second result is
-   dropped, so the file stays one edit behind while `isModified` is false. If renders finish
-   out of order, an older PNG can also overwrite a newer one.
-2. **`setModified(false)` on any `Saved`** (`AutosaveController`), even when the saved scene is
-   older than the canvas.
-3. **No ready handshake between page and Kotlin.** `window.__excalidraw*__` are defined in a
-   React `useEffect`, and React 19 `createRoot().render()` is scheduled, not synchronous, so
-   `loadEnd` does not guarantee they exist. If a call runs first: JSON scene not loaded and the
-   next edit overwrites the file, PNG scene never extracted and all saves are skipped, or a
-   theme push is lost. Timing-dependent; not yet reproduced in a real IDE.
-4. **No flush on close.** `dispose()` cancels the 500 ms debounce, so edits made in the last
-   500 ms before closing the tab or the IDE are lost.
-5. **No reload on external change.** The canvas is read once; the next autosave writes the
-   whole canvas over changes made by git or other tools.
-6. **No request id on `exportResult`** (export actions). Overlapping exports can write one
-   export's content into the other's file, or drop it.
+1. **Lost edit on close.** `dispose()` cancelled the 500 ms debounce.
+   Fix: `AutosaveController.dispose()` writes unsaved edits once, without the browser
+   (already disposed by then): `.excalidraw` via the Document, `.excalidraw.png` by
+   embedding the scene into the existing image in Kotlin (`PngSceneEmbedder`, checked
+   against Excalidraw's own PNG decoding in `png-metadata.test.js`).
+2. **Lost / rolled-back PNG saves.** `pngExported` had one overwritable callback slot.
+   Fix: the bridge keeps one request in flight per result type
+   (`SerialRequestChannel`); `PngSceneDocument` merges queued saves into the newest.
+   Requests carry an id the page echoes back and time out after 60 s, so a page that
+   never answers cannot block later saves, and a late answer is dropped.
+3. **External changes overwritten.** The canvas was read once.
+   Fix: a VFS listener reloads the canvas on changes not made by the editor
+   (`OwnWriteTracker`). With unsaved edits the user is asked: Load from Disk or Keep
+   My Drawing. Nothing is lost without the user choosing it.
+4. **Bridge calls before React mounted.** `loadEnd` does not guarantee
+   `window.__excalidraw*__` exist (React 19 renders later).
+   Fix: the page posts `ready`; the editor loads only then (plus a probe for a page
+   that was ready earlier). `.excalidraw` autosave arms only after the page acks
+   `sceneLoaded` — TLC showed arming on `ready` alone still lets an autosave run
+   before the queued load.
+5. **Modified flag cleared by an older save.**
+   Fix: cleared only if the saved scene is still the latest.
+6. **Misrouted exports.** `exportResult` had one overwritable slot.
+   Fix: same serialized channel as (2); the web app now answers every export, with an
+   `error` on failure, and a failed export writes nothing.
 
-TLA+ has no clock, so a trace shows that an ordering is *possible*, not that it is likely.
-Confirm each finding with a unit test (for example with `ManualScheduler`) before fixing it.
+TLA+ has no clock, so a trace shows that an ordering is *possible*, not that it is
+likely. The JS side of the bridge (`excalidraw-bundle/src/bridge.js`) is covered by
+Vitest (`npm test`, also run by `./gradlew test`).

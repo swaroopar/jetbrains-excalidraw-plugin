@@ -26,8 +26,16 @@ object ExportMessage {
      *
      * [format] matches the request format ("svg" or "png").
      * [data] is the raw SVG string (for SVG) or a Base64-encoded PNG (for PNG).
+     * [error] is set (and [data] meaningless) when the web app failed to export; it
+     * still answers so the next queued export can start.
      */
-    data class ExportResult(val format: String, val data: String) {
+    data class ExportResult(
+        val format: String,
+        val data: String,
+        val error: String? = null,
+        /** Echo of the id passed to `__excalidrawExport__` (null if absent). */
+        val requestId: Long? = null
+    ) {
 
         companion object {
 
@@ -43,9 +51,12 @@ object ExportMessage {
                     val formatEl = obj.get("format") ?: return null
                     val dataEl = obj.get("data") ?: return null
                     if (!formatEl.isJsonPrimitive || !dataEl.isJsonPrimitive) return null
+                    val errorEl = obj.get("error")
                     ExportResult(
                         format = formatEl.asString,
-                        data = dataEl.asString
+                        data = dataEl.asString,
+                        error = errorEl?.takeIf { it.isJsonPrimitive }?.asString,
+                        requestId = obj.get("requestId")?.takeIf { it.isJsonPrimitive }?.asLong
                     )
                 } catch (_: JsonSyntaxException) {
                     null

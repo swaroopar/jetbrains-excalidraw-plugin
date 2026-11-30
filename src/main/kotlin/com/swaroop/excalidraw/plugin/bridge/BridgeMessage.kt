@@ -33,9 +33,17 @@ sealed class BridgeMessage {
 
     /**
      * JS→Kotlin: signal from the Excalidraw web app indicating it is ready
-     * to receive commands.
+     * to receive commands (`{"type":"ready"}`): React has mounted, the
+     * `window.__excalidraw*__` functions exist and the Excalidraw API is set.
      */
     data object Ready : BridgeMessage()
+
+    /**
+     * JS→Kotlin: `{"type":"sceneLoaded"}` — the web app applied the scene passed to
+     * `__excalidrawLoadScene__` to the canvas. Autosave arms only after this
+     * (specs/tla/LoadRace.tla).
+     */
+    data object SceneLoaded : BridgeMessage()
 
     /**
      * JS→Kotlin: scene-change event posted by the Excalidraw web app whenever
@@ -70,7 +78,12 @@ sealed class BridgeMessage {
      * On success, [base64Png] contains the Base64-encoded PNG data and [error] is null.
      * On failure, [error] contains a human-readable error message and [base64Png] is null.
      */
-    data class PngExported(val base64Png: String?, val error: String?) : BridgeMessage()
+    data class PngExported(
+        val base64Png: String?,
+        val error: String?,
+        /** Echo of the id passed to `__excalidrawExportPng__` (null if absent). */
+        val requestId: Long? = null
+    ) : BridgeMessage()
 
     /**
      * JS→Kotlin: the editor's library changed (item added, removed or reordered).
@@ -102,6 +115,8 @@ sealed class BridgeMessage {
                 val typeElement = obj.get("type") ?: return null
                 if (!typeElement.isJsonPrimitive) return null
                 when (typeElement.asString) {
+                    "ready" -> Ready
+                    "sceneLoaded" -> SceneLoaded
                     "sceneChange" -> {
                         val scene = Scene.fromBridgeJson(json) ?: return null
                         SceneChange(scene)
@@ -116,7 +131,8 @@ sealed class BridgeMessage {
                     )
                     "pngExported" -> PngExported(
                         base64Png = obj.get("base64Png")?.takeIf { !it.isJsonNull }?.asString,
-                        error     = obj.get("error")?.takeIf { !it.isJsonNull }?.asString
+                        error     = obj.get("error")?.takeIf { !it.isJsonNull }?.asString,
+                        requestId = obj.get("requestId")?.takeIf { it.isJsonPrimitive }?.asLong
                     )
                     "libraryChange" -> {
                         val items = obj.get("libraryItems")

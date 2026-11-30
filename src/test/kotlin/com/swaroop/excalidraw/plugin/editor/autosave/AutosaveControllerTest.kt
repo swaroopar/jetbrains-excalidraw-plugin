@@ -202,19 +202,48 @@ class AutosaveControllerTest {
     }
 
     // -------------------------------------------------------------------------
-    // dispose: cancels the scheduler, no write after dispose
+    // dispose: flushes a pending write once, never writes afterwards
+    // (TLA+ specs/tla/CloseFlush.tla, NoLossOnClose)
     // -------------------------------------------------------------------------
 
     @Test
-    fun `dispose cancels the pending scheduled write`() {
+    fun `dispose flushes the pending scheduled write with the latest scene`() {
         val h = Harness()
         h.controller.arm(sceneOf())
         h.controller.onSceneChanged(sceneOf("a"))
+        h.controller.onSceneChanged(sceneOf("a", "b"))
 
         h.controller.dispose()
+
+        assertEquals(1, h.writeCallCount, "closing with a pending save must not lose the last edit")
+        assertEquals(sceneOf("a", "b").contentKey(), h.lastWrittenScene?.contentKey())
+    }
+
+    @Test
+    fun `dispose does not write when nothing is pending`() {
+        val h = Harness()
+        h.controller.arm(sceneOf())
+        h.controller.onSceneChanged(sceneOf("a"))
         h.scheduler.flush()
 
-        assertEquals(0, h.writeCallCount, "dispose must cancel the scheduled write before it fires")
+        h.controller.dispose()
+
+        assertEquals(1, h.writeCallCount, "the debounced write already ran; dispose must not write again")
+    }
+
+    @Test
+    fun `no write happens after dispose`() {
+        val h = Harness()
+        h.controller.arm(sceneOf())
+        h.controller.onSceneChanged(sceneOf("a"))
+        h.controller.dispose()
+
+        h.scheduler.flush()
+        h.controller.onSceneChanged(sceneOf("a", "b"))
+        h.scheduler.flush()
+        h.controller.dispose()
+
+        assertEquals(1, h.writeCallCount, "only the flush in the first dispose may write")
     }
 
     @Test
@@ -225,5 +254,56 @@ class AutosaveControllerTest {
         h.scheduler.flush()
 
         assertEquals(0, h.writeCallCount)
+    }
+    // -------------------------------------------------------------------------
+    // Async save finishing after a newer edit (specs/tla/PngAutosave.tla, ModifiedHonest)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a save of an older scene does not clear modified while a newer edit is unsaved`() {
+        val scheduler = ManualScheduler()
+        val pendingResults = mutableListOf<(SceneSaveResult) -> Unit>()
+        val controller = AutosaveController(
+            scheduler = scheduler,
+            debounceMs = 500L,
+            onModifiedChanged = { },
+            write = { _, onResult -> pendingResults.add(onResult) }   // async, like PNG
+        )
+        controller.arm(sceneOf())
+        controller.onSceneChanged(sceneOf("a"))
+        scheduler.flush()                         // save of "a" starts, result pending
+        controller.onSceneChanged(sceneOf("a", "b"))  // newer edit before the result
+
+        pendingResults.removeAt(0)(SceneSaveResult.Saved)
+
+        assertTrue(controller.isModified, "the file is behind the canvas, so it is still modified")
+
+        scheduler.flush()                         // save of "a","b"
+        pendingResults.removeAt(0)(SceneSaveResult.Saved)
+        assertFalse(controller.isModified)
+    }
+
+    // -------------------------------------------------------------------------
+    // Close write without the browser (specs/tla/CloseFlush.tla)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `dispose writes through closeWrite, also when an async save is still in flight`() {
+        val scheduler = ManualScheduler()
+        val closeWrites = mutableListOf<Scene>()
+        val controller = AutosaveController(
+            scheduler = scheduler,
+            debounceMs = 500L,
+            onModifiedChanged = { },
+            write = { _, _ -> /* async save that never completes: the browser is closing */ },
+            closeWrite = { closeWrites.add(it) }
+        )
+        controller.arm(sceneOf())
+        controller.onSceneChanged(sceneOf("a"))
+        scheduler.flush()   // save of "a" in flight, nothing pending
+
+        controller.dispose()
+
+        assertEquals(listOf(sceneOf("a").contentKey()), closeWrites.map { it.contentKey() })
     }
 }
