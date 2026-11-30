@@ -27,8 +27,8 @@ import org.junit.jupiter.api.Test
  *   AC-E3-03: After writeScene fires, editor.isModified() == false;
  *     before the debounce fires (directly after onSceneChanged), isModified() == true.
  *
- *   Dispose safety: dispose() while a pending debounce alarm cancels the alarm;
- *     no writeScene() is called after dispose().
+ *   Dispose: dispose() while a debounced write is pending flushes it once (no lost
+ *     edit on close); no writeScene() is called after that.
  *
  * No real Alarm timing or Thread.sleep is used. A [ManualScheduler] is injected via
  * [ExcalidrawFileEditor.createForTest]'s `scheduler` parameter; tests call
@@ -151,6 +151,26 @@ class AutosaveDebounceTest {
     }
 
     // -------------------------------------------------------------------------
+    // Closing the editor with a pending debounced write (specs/tla/CloseFlush.tla)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `closing the editor before the debounce fires still saves the last edit`() {
+        val (editor, bridge, fakePersistence, _) = buildTestEditor()
+        val payload =
+            """{"type":"sceneChange","elements":[{"type":"rectangle"}],"appState":{"viewBackgroundColor":"#ffffff"}}"""
+        bridge.simulateSceneChange(payload)
+
+        editor.dispose()
+
+        assertEquals(1, fakePersistence.writeSceneCallCount, "dispose must flush the pending autosave")
+        assertTrue(
+            fakePersistence.lastWrittenScene!!.toCanonicalJson().contains("rectangle"),
+            "the flushed write must carry the last edit"
+        )
+    }
+
+    // -------------------------------------------------------------------------
     // Test 2 (Debounce consolidation): Multiple rapid calls → exactly one writeScene
     // -------------------------------------------------------------------------
 
@@ -218,15 +238,15 @@ class AutosaveDebounceTest {
     }
 
     // -------------------------------------------------------------------------
-    // Test 4: dispose() during pending alarm cancels the alarm (no write after dispose)
+    // Test 4: dispose() during pending alarm flushes once, never writes afterwards
     // -------------------------------------------------------------------------
 
     /**
-     * Dispose safety: After [editor.dispose()], a pending debounce alarm must be cancelled.
-     * No [writeScene] call must occur even if the executor is manually triggered post-dispose.
+     * Dispose safety: [editor.dispose()] flushes the pending write exactly once (see
+     * specs/tla/CloseFlush.tla); the cancelled alarm firing afterwards must not write again.
      */
     @Test
-    fun `dispose during pending alarm prevents writeScene after dispose`() {
+    fun `dispose during pending alarm writes once and never after dispose`() {
         val (editor, bridge, fakePersistence, scheduler) = buildTestEditor()
 
         val scenePayload =
@@ -241,9 +261,9 @@ class AutosaveDebounceTest {
         scheduler.flush()
 
         assertEquals(
-            0,
+            1,
             fakePersistence.writeSceneCallCount,
-            "writeScene must NOT be called after editor.dispose() cancels the pending alarm"
+            "dispose flushes the pending write once; nothing may write after dispose"
         )
     }
 

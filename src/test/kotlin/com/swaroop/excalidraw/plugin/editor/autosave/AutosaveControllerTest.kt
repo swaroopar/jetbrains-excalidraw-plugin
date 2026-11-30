@@ -202,19 +202,48 @@ class AutosaveControllerTest {
     }
 
     // -------------------------------------------------------------------------
-    // dispose: cancels the scheduler, no write after dispose
+    // dispose: flushes a pending write once, never writes afterwards
+    // (TLA+ specs/tla/CloseFlush.tla, NoLossOnClose)
     // -------------------------------------------------------------------------
 
     @Test
-    fun `dispose cancels the pending scheduled write`() {
+    fun `dispose flushes the pending scheduled write with the latest scene`() {
         val h = Harness()
         h.controller.arm(sceneOf())
         h.controller.onSceneChanged(sceneOf("a"))
+        h.controller.onSceneChanged(sceneOf("a", "b"))
 
         h.controller.dispose()
+
+        assertEquals(1, h.writeCallCount, "closing with a pending save must not lose the last edit")
+        assertEquals(sceneOf("a", "b").contentKey(), h.lastWrittenScene?.contentKey())
+    }
+
+    @Test
+    fun `dispose does not write when nothing is pending`() {
+        val h = Harness()
+        h.controller.arm(sceneOf())
+        h.controller.onSceneChanged(sceneOf("a"))
         h.scheduler.flush()
 
-        assertEquals(0, h.writeCallCount, "dispose must cancel the scheduled write before it fires")
+        h.controller.dispose()
+
+        assertEquals(1, h.writeCallCount, "the debounced write already ran; dispose must not write again")
+    }
+
+    @Test
+    fun `no write happens after dispose`() {
+        val h = Harness()
+        h.controller.arm(sceneOf())
+        h.controller.onSceneChanged(sceneOf("a"))
+        h.controller.dispose()
+
+        h.scheduler.flush()
+        h.controller.onSceneChanged(sceneOf("a", "b"))
+        h.scheduler.flush()
+        h.controller.dispose()
+
+        assertEquals(1, h.writeCallCount, "only the flush in the first dispose may write")
     }
 
     @Test

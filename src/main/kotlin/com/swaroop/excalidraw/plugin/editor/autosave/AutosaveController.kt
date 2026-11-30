@@ -54,6 +54,10 @@ class AutosaveController(
     @Volatile
     private var disposed: Boolean = false
 
+    /** A debounced write is scheduled and has not run yet. */
+    @Volatile
+    private var writePending: Boolean = false
+
     val isModified: Boolean
         get() = modified
 
@@ -103,24 +107,39 @@ class AutosaveController(
         }
     }
 
-    /** Cancels any pending debounced write; further [onSceneChanged]/writes become no-ops. */
+    /**
+     * Flushes a pending debounced write immediately (so closing the editor within the
+     * debounce window does not lose the last edit), then cancels the scheduler; further
+     * [onSceneChanged]/writes become no-ops. Idempotent.
+     *
+     * The flush is best-effort for formats whose save needs the browser (PNG re-export):
+     * by the time the editor is disposed the bridge may already be gone.
+     */
     fun dispose() {
-        disposed = true
+        if (disposed) return
         scheduler.cancel()
+        if (writePending) runWrite()
+        disposed = true
     }
 
     private fun scheduleWrite() {
+        writePending = true
         scheduler.schedule(debounceMs) {
             if (disposed) return@schedule
-            val scene = currentScene ?: return@schedule
-            write(scene) { result ->
-                if (disposed) return@write
-                when (result) {
-                    SceneSaveResult.Saved -> setModified(false)
-                    is SceneSaveResult.Failed ->
-                        LOG.warn("AutosaveController: save failed: ${result.message}")
-                    SceneSaveResult.Skipped -> { /* expected, silent no-op */ }
-                }
+            runWrite()
+        }
+    }
+
+    private fun runWrite() {
+        writePending = false
+        val scene = currentScene ?: return
+        write(scene) { result ->
+            if (disposed) return@write
+            when (result) {
+                SceneSaveResult.Saved -> setModified(false)
+                is SceneSaveResult.Failed ->
+                    LOG.warn("AutosaveController: save failed: ${result.message}")
+                SceneSaveResult.Skipped -> { /* expected, silent no-op */ }
             }
         }
     }
