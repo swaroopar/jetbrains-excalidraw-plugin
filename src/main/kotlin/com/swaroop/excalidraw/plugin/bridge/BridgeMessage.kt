@@ -78,7 +78,12 @@ sealed class BridgeMessage {
      * On success, [base64Png] contains the Base64-encoded PNG data and [error] is null.
      * On failure, [error] contains a human-readable error message and [base64Png] is null.
      */
-    data class PngExported(val base64Png: String?, val error: String?) : BridgeMessage()
+    data class PngExported(
+        val base64Png: String?,
+        val error: String?,
+        /** Echo of the id passed to `__excalidrawExportPng__` (null if absent). */
+        val requestId: Long? = null
+    ) : BridgeMessage()
 
     /**
      * JS→Kotlin: the editor's library changed (item added, removed or reordered).
@@ -126,7 +131,8 @@ sealed class BridgeMessage {
                     )
                     "pngExported" -> PngExported(
                         base64Png = obj.get("base64Png")?.takeIf { !it.isJsonNull }?.asString,
-                        error     = obj.get("error")?.takeIf { !it.isJsonNull }?.asString
+                        error     = obj.get("error")?.takeIf { !it.isJsonNull }?.asString,
+                        requestId = obj.get("requestId")?.takeIf { it.isJsonPrimitive }?.asLong
                     )
                     "libraryChange" -> {
                         val items = obj.get("libraryItems")

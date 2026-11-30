@@ -170,7 +170,7 @@ class PngSceneDocumentTest {
         document.save(file, Scene("excalidraw", 2, null, JsonArray(), JsonObject(), null), bridge) { }
 
         val exportCall = capturedJs.last { it.contains("__excalidrawExportPng__") }
-        assertTrue(exportCall.endsWith(", 3);"), "PNG export must use the configured scale: $exportCall")
+        assertTrue(Regex(""", 3, \d+\);$""").containsMatchIn(exportCall), "PNG export must use the configured scale: $exportCall")
     }
     // -------------------------------------------------------------------------
     // Overlapping saves (specs/tla/PngAutosave.tla: QuiescentSaved, NoRollback)

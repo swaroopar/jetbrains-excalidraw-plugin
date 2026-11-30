@@ -166,3 +166,30 @@ describe("__excalidrawLoadPng__", () => {
     expect(sent).toEqual([{ type: "pngExtracted", error: "INVALID" }]);
   });
 });
+
+describe("request ids are echoed so Kotlin can match late answers", () => {
+  it("in every exportResult reply, success or error", async () => {
+    const ok = setup();
+    ok.win.__excalidrawExport__("svg", 1, 7);
+    const bad = setup({ api: null });
+    bad.win.__excalidrawExport__("svg", 1, 8);
+    await settle();
+
+    expect(ok.sent[0].requestId).toBe(7);
+    expect(bad.sent[0].requestId).toBe(8);
+  });
+
+  it("in every pngExported reply, success or error", async () => {
+    const ok = setup();
+    ok.win.__excalidrawExportPng__("{}", 1, 3);
+    const noApi = setup({ api: null });
+    noApi.win.__excalidrawExportPng__("{}", 1, 4);
+    const malformed = setup();
+    malformed.win.__excalidrawExportPng__("{ bad", 1, 5);
+    await settle();
+
+    expect(ok.sent[0]).toEqual({ type: "pngExported", base64Png: "UE5H", requestId: 3 });
+    expect(noApi.sent[0].requestId).toBe(4);
+    expect(malformed.sent[0].requestId).toBe(5);
+  });
+});

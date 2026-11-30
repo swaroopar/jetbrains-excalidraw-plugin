@@ -192,6 +192,7 @@ class ExcalidrawJsBridgePngTest {
 
         bridge.exportPngScene("""{"type":"excalidraw","elements":[]}""", 2) { }
 
-        assertTrue(injectedJs.last().endsWith(", 2);"), "scale must be the last JS argument: ${injectedJs.last()}")
+        assertTrue(Regex(""", 2, \d+\);$""").containsMatchIn(injectedJs.last()),
+            "scale must be passed as a number, followed by the request id: ${injectedJs.last()}")
     }
 }

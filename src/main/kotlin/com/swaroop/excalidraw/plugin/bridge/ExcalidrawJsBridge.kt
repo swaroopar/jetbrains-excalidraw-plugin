@@ -73,7 +73,9 @@ class ExcalidrawJsBridge private constructor(
      * success/failure callbacks, and returns the native query-call expression.
      * In test mode it is a no-op stub.
      */
-    private val clipboardInject: (reqVar: String, okVar: String, errVar: String) -> String = { _, _, _ -> "" }
+    private val clipboardInject: (reqVar: String, okVar: String, errVar: String) -> String = { _, _, _ -> "" },
+    /** Fires export/PNG request timeouts (see [SerialRequestChannel]). */
+    timeouts: TimeoutScheduler = TimeoutScheduler.NEVER
 ) : Disposable {
 
     @Volatile
@@ -91,7 +93,9 @@ class ExcalidrawJsBridge private constructor(
      * queued: results carry no request id, so this is what pairs each result with its
      * caller (specs/tla/ExportSlot.tla). Fed by [exportCanvas].
      */
-    private val exportResultChannel = SerialRequestChannel<ExportMessage.ExportResult>()
+    private val exportResultChannel = SerialRequestChannel(timeouts, REQUEST_TIMEOUT_MS) {
+        ExportMessage.ExportResult(format = "", data = "", error = "export timed out (no answer from the page)")
+    }
 
     /**
      * One-shot callback slot for PNG extraction results (JS→Kotlin, task-07-003). Set by
@@ -110,7 +114,9 @@ class ExcalidrawJsBridge private constructor(
      * the rest queued, so each result reaches its own caller in request order
      * (specs/tla/PngAutosave.tla). Fed by [exportPngScene].
      */
-    private val pngExportedChannel = SerialRequestChannel<BridgeMessage.PngExported>()
+    private val pngExportedChannel = SerialRequestChannel(timeouts, REQUEST_TIMEOUT_MS) {
+        BridgeMessage.PngExported(base64Png = null, error = "PNG export timed out (no answer from the page)")
+    }
 
     /**
      * Invoked (on the EDT) whenever the web app reports it is ready — see [onPageReady].
@@ -303,7 +309,7 @@ class ExcalidrawJsBridge private constructor(
      */
     fun exportCanvas(format: String, scale: Double, cb: (ExportMessage.ExportResult) -> Unit) {
         if (disposed) return
-        exportResultChannel.submit(cb) { requestExport(format, scale) }
+        exportResultChannel.submit(cb) { id -> requestExport(format, scale, id) }
     }
 
     /**
@@ -324,8 +330,8 @@ class ExcalidrawJsBridge private constructor(
      * @param format The export format — expected to be `"svg"` or `"png"`.
      * @param scale  The device-pixel scale factor for PNG exports.
      */
-    private fun requestExport(format: String, scale: Double) {
-        callJsFunction(EXPORT_FN, format, scale)
+    private fun requestExport(format: String, scale: Double, requestId: Long) {
+        callJsFunction(EXPORT_FN, format, scale, requestId)
     }
 
     /**
@@ -358,7 +364,7 @@ class ExcalidrawJsBridge private constructor(
      */
     fun exportPngScene(sceneJson: String, scale: Int, cb: (BridgeMessage.PngExported) -> Unit) {
         if (disposed) return
-        pngExportedChannel.submit(cb) { requestPngExport(sceneJson, scale) }
+        pngExportedChannel.submit(cb) { id -> requestPngExport(sceneJson, scale, id) }
     }
 
     /**
@@ -396,8 +402,8 @@ class ExcalidrawJsBridge private constructor(
      * @param sceneJson The Excalidraw scene JSON to embed in the PNG.
      * @param scale     Pixel scale of the rendered PNG (1 = original size).
      */
-    private fun requestPngExport(sceneJson: String, scale: Int) {
-        callJsFunction(EXPORT_PNG_FN, sceneJson, scale)
+    private fun requestPngExport(sceneJson: String, scale: Int, requestId: Long) {
+        callJsFunction(EXPORT_PNG_FN, sceneJson, scale, requestId)
     }
 
     /**
@@ -684,13 +690,13 @@ class ExcalidrawJsBridge private constructor(
                 runOnEdtOrNow { sceneChangeHandler(parsed.payload) }
             }
             is BridgeMessage.ExportResult -> {
-                exportResultChannel.deliver(parsed.payload)
+                exportResultChannel.deliver(parsed.payload.requestId, parsed.payload)
             }
             is BridgeMessage.PngExtracted -> {
                 pngExtractedCallback.deliver(parsed)
             }
             is BridgeMessage.PngExported -> {
-                pngExportedChannel.deliver(parsed)
+                pngExportedChannel.deliver(parsed.requestId, parsed)
             }
             is BridgeMessage.LibraryChange -> {
                 val cb = libraryChangeCallback
@@ -725,6 +731,12 @@ class ExcalidrawJsBridge private constructor(
          * Referenced by [loadScene] when generating the JS call.
          */
         const val LOAD_SCENE_FN: String = "__excalidrawLoadScene__"
+
+        /**
+         * How long an export / PNG re-embedding may take before it is failed so later
+         * requests are not blocked. Generous: a large drawing at 3x scale can take seconds.
+         */
+        const val REQUEST_TIMEOUT_MS: Long = 60_000L
 
         /** Set to `true` by the web app once it is ready (read by [installReadyProbe]). */
         const val PAGE_READY_FLAG: String = "__excalidrawPageReady__"
@@ -928,7 +940,8 @@ class ExcalidrawJsBridge private constructor(
                 jsQueryInject = { payloadVar -> jsQuery.inject(payloadVar) },
                 // Three-arg inject: request payload + onSuccess/onFailure callbacks, so the
                 // clipboard text flows back to the JS shim. A03: same safe native call.
-                clipboardInject = { req, ok, err -> clipboardQuery.inject(req, ok, err) }
+                clipboardInject = { req, ok, err -> clipboardQuery.inject(req, ok, err) },
+                timeouts = TimeoutScheduler.app()
             )
 
             // Register the JS→Kotlin handler.  The handler receives the raw string
@@ -960,7 +973,8 @@ class ExcalidrawJsBridge private constructor(
         fun createForTest(
             injector: (String) -> Unit,
             readyHandler: (String) -> Unit = {},
-            sceneChangeHandler: (Scene) -> Unit = {}
+            sceneChangeHandler: (Scene) -> Unit = {},
+            timeouts: TimeoutScheduler = TimeoutScheduler.NEVER
         ): ExcalidrawJsBridge = ExcalidrawJsBridge(
             injector = injector,
             readyHandler = readyHandler,
@@ -968,7 +982,8 @@ class ExcalidrawJsBridge private constructor(
             sceneChangeHandler = sceneChangeHandler,
             // Stub: produces a placeholder expression so tests can assert the
             // installReturnChannel JS output without a real JBCefJSQuery.
-            jsQueryInject = { payloadVar -> "window.__jsBridgeStub__($payloadVar)" }
+            jsQueryInject = { payloadVar -> "window.__jsBridgeStub__($payloadVar)" },
+            timeouts = timeouts
         )
     }
 }
@@ -1013,55 +1028,79 @@ private class OneShotCallback<T> {
 }
 
 /**
- * Pairs asynchronous JS requests with their results when the result message carries no
- * request id: at most one request is in flight; later ones wait in FIFO order and their
- * `send` runs only after the previous result was delivered. Results are delivered on the
- * EDT via [runOnEdtOrNow].
+ * Pairs asynchronous JS requests with their results: at most one request is in flight;
+ * later ones wait in FIFO order. Each request gets an id that the page echoes back in
+ * its result. If the page does not answer within the timeout (renderer crash, page
+ * reload), the request completes with [timedOut] and the next one starts, so a lost
+ * answer can never block later requests. A result whose id does not match the request
+ * in flight (a late answer to a timed-out request) is dropped instead of being handed
+ * to the wrong caller (specs/tla/PngAutosave.tla, specs/tla/ExportSlot.tla).
  *
- * Replaces a single overwritable callback slot, with which two overlapping requests lost
- * one result and could apply the other to the wrong caller (specs/tla/PngAutosave.tla,
- * specs/tla/ExportSlot.tla). The web app must answer every request (with an error
- * payload on failure), otherwise later requests stay queued.
+ * Results are delivered on the EDT via [runOnEdtOrNow].
  */
-private class SerialRequestChannel<T> {
+private class SerialRequestChannel<T>(
+    private val timeouts: TimeoutScheduler,
+    private val timeoutMs: Long,
+    private val timedOut: () -> T
+) {
+    private class InFlight<T>(val id: Long, val cb: (T) -> Unit, var cancelTimeout: () -> Unit = {})
 
     private val lock = Any()
-    private var inFlight: ((T) -> Unit)? = null
-    private val waiting = ArrayDeque<Pair<(T) -> Unit, () -> Unit>>()
+    private var nextId = 1L
+    private var inFlight: InFlight<T>? = null
+    private val waiting = ArrayDeque<Pair<(T) -> Unit, (Long) -> Unit>>()
 
-    /** Sends now if idle, otherwise queues [send] until earlier requests are answered. */
-    fun submit(cb: (T) -> Unit, send: () -> Unit) {
-        val sendNow = synchronized(lock) {
-            if (inFlight == null) {
-                inFlight = cb
-                true
-            } else {
+    /** Sends now if idle, otherwise queues [send] until earlier requests complete. */
+    fun submit(cb: (T) -> Unit, send: (requestId: Long) -> Unit) {
+        val started = synchronized(lock) {
+            if (inFlight == null) begin(cb) else {
                 waiting.addLast(cb to send)
-                false
+                null
             }
         }
-        if (sendNow) send()
+        if (started != null) launch(started, send)
     }
 
-    /** Delivers [value] to the in-flight request, then sends the next queued one. No-op when idle. */
-    fun deliver(value: T) {
-        var next: (() -> Unit)? = null
-        val cb = synchronized(lock) {
-            val current = inFlight ?: return
-            val queued = waiting.removeFirstOrNull()
-            inFlight = queued?.first
-            next = queued?.second
-            current
-        }
-        runOnEdtOrNow { cb(value) }
-        next?.invoke()
+    /**
+     * Completes the request in flight with [value] if [requestId] matches it (a null id
+     * is taken to mean the request in flight), then starts the next queued one.
+     */
+    fun deliver(requestId: Long?, value: T) {
+        complete(value) { current -> requestId == null || requestId == current.id }
     }
 
     /** Drops the in-flight and queued requests without delivering. */
     fun clear() {
-        synchronized(lock) {
+        val cancel = synchronized(lock) {
+            val c = inFlight?.cancelTimeout
             inFlight = null
             waiting.clear()
+            c
         }
+        cancel?.invoke()
+    }
+
+    private fun complete(value: T, matches: (InFlight<T>) -> Boolean) {
+        var next: Pair<InFlight<T>, (Long) -> Unit>? = null
+        val finished = synchronized(lock) {
+            val current = inFlight ?: return
+            if (!matches(current)) return
+            inFlight = null
+            waiting.removeFirstOrNull()?.let { (cb, send) -> next = begin(cb) to send }
+            current
+        }
+        finished.cancelTimeout()
+        runOnEdtOrNow { finished.cb(value) }
+        next?.let { (request, send) -> launch(request, send) }
+    }
+
+    /** Must hold [lock]. */
+    private fun begin(cb: (T) -> Unit): InFlight<T> = InFlight(nextId++, cb).also { inFlight = it }
+
+    private fun launch(request: InFlight<T>, send: (Long) -> Unit) {
+        request.cancelTimeout = timeouts.schedule(timeoutMs) {
+            complete(timedOut()) { current -> current === request }
+        }
+        send(request.id)
     }
 }

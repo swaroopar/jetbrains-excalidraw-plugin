@@ -21,6 +21,20 @@ export var VALID_EXPORT_FORMATS = ["svg", "png"];
 
 export function installBridge(win, deps) {
   /**
+   * Returns a function that posts a reply to Kotlin, echoing the request id Kotlin
+   * passed in (if any) so a late answer to a timed-out request can be recognised
+   * and dropped instead of reaching the next caller.
+   */
+  function replier(requestId) {
+    return function (message) {
+      if (requestId !== undefined && requestId !== null) {
+        message.requestId = requestId;
+      }
+      deps.send(JSON.stringify(message));
+    };
+  }
+
+  /**
    * win.__excalidrawSetTheme__(newTheme) — Kotlin→JS theme-update channel.
    *
    * Security (A03):
@@ -174,11 +188,12 @@ export function installBridge(win, deps) {
   };
 
   /**
-   * win.__excalidrawExport__(format, scale) — Kotlin→JS export channel.
+   * win.__excalidrawExport__(format, scale, requestId) — Kotlin→JS export channel.
    *
    * Parameters:
    *   format (string): "svg" or "png" — validated against VALID_EXPORT_FORMATS.
    *   scale  (number): scaling factor for PNG export (e.g. 1.0, 2.0).
+   *   requestId (number): echoed in the reply so Kotlin can drop late answers.
    *
    * Behavior:
    * - Always answers with exactly one exportResult: Kotlin serializes exports and
@@ -198,15 +213,16 @@ export function installBridge(win, deps) {
    * - No eval(), no Function(code), no remote fetch.
    * - JSON.stringify used for safe serialization — no string concatenation for code.
    */
-  win.__excalidrawExport__ = function (format, scale) {
+  win.__excalidrawExport__ = function (format, scale, requestId) {
     var safeFormat = typeof format === "string" ? format : "";
+    var reply = replier(requestId);
     function fail(e) {
-      deps.send(JSON.stringify({
+      reply({
         type: "exportResult",
         format: safeFormat,
         data: "",
         error: (e && e.message) ? e.message : String(e || "unknown error"),
-      }));
+      });
     }
     var api = deps.getApi();
     if (!api) {
@@ -228,12 +244,12 @@ export function installBridge(win, deps) {
         deps.exportToSvg({ elements: els, appState: state, files: files })
           .then(function (svg) {
             var data = new win.XMLSerializer().serializeToString(svg);
-            deps.send(JSON.stringify({ type: "exportResult", format: "svg", data: data }));
+            reply({ type: "exportResult", format: "svg", data: data });
           })
           .catch(fail);
       } else {
         deps.renderPngBase64(els, state, files, scale).then(function (base64) {
-          deps.send(JSON.stringify({ type: "exportResult", format: "png", data: base64 }));
+          reply({ type: "exportResult", format: "png", data: base64 });
         }).catch(fail);
       }
     } catch (e) {
@@ -312,7 +328,8 @@ export function installBridge(win, deps) {
   };
 
   /**
-   * win.__excalidrawExportPng__(sceneJson, scale) — Kotlin->JS PNG-export channel.
+   * win.__excalidrawExportPng__(sceneJson, scale, requestId) — Kotlin->JS PNG-export
+   * channel. requestId is echoed in the reply so Kotlin can drop late answers.
    *
    * Receives a scene JSON string, parses it, and delegates to renderPngBase64
    * (shared with win.__excalidrawExport__'s "png" branch) with
@@ -324,11 +341,12 @@ export function installBridge(win, deps) {
    * - No window.__bridge, no remote fetch, no string-concatenation for code.
    * - Error paths are caught and reported via sendToKotlin, no crash.
    */
-  win.__excalidrawExportPng__ = function (sceneJson, scale) {
+  win.__excalidrawExportPng__ = function (sceneJson, scale, requestId) {
+    var reply = replier(requestId);
     var api = deps.getApi();
     if (!api) {
       // Always answer: Kotlin waits for this result before sending the next save.
-      deps.send(JSON.stringify({ type: "pngExported", error: "Excalidraw API not ready" }));
+      reply({ type: "pngExported", error: "Excalidraw API not ready" });
       return;
     }
     try {
@@ -346,18 +364,18 @@ export function installBridge(win, deps) {
       // anything unexpected so a bad value never produces a huge image.
       var pngScale = (typeof scale === "number" && scale >= 1 && scale <= 3) ? scale : 1;
       deps.renderPngBase64(elements, appState, scene.files || {}, pngScale).then(function (base64) {
-        deps.send(JSON.stringify({ type: "pngExported", base64Png: base64 }));
+        reply({ type: "pngExported", base64Png: base64 });
       }).catch(function (e) {
-        deps.send(JSON.stringify({
+        reply({
           type: "pngExported",
           error: (e && e.message) ? e.message : "unknown error",
-        }));
+        });
       });
     } catch (e) {
-      deps.send(JSON.stringify({
+      reply({
         type: "pngExported",
         error: (e && e.message) ? e.message : "unknown error",
-      }));
+      });
     }
   };
 }
