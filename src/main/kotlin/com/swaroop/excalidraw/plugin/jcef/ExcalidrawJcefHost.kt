@@ -175,6 +175,7 @@ class ExcalidrawJcefHost private constructor(
             host.registerLoadLifecycle()
             host.registerLifeSpanHandler()
             host.releaseEditShortcutsToCanvas()
+            host.bindCanvasShortcuts()
             host.createZoomViewport()
             // Diagnostics: launch with -Dexcalidraw.devtools=true (Help > Edit Custom VM
             // Options) to open the JCEF DevTools window and inspect the browser console /
@@ -360,6 +361,24 @@ class ExcalidrawJcefHost private constructor(
         MAC_EDIT_SHORTCUTS.forEach { shortcut ->
             val forwardingAction = DumbAwareAction.create { forwardShortcutToCanvas(shortcut) }
             forwardingAction.registerCustomShortcutSet(CustomShortcutSet(shortcut.keyStroke), component)
+        }
+    }
+
+    /**
+     * Binds Excalidraw's own shortcuts (duplicate, group, link, search, z-order, styles, grid,
+     * export, redo) on the browser component, on every platform. An action registered on the
+     * component beats the IDE's global binding (Duplicate Line, Find Next, Commit, Back, ...)
+     * while the canvas has focus; each action replays the key into the page.
+     * See [CanvasShortcuts] for the table.
+     */
+    private fun bindCanvasShortcuts() {
+        val component = browser?.component ?: return
+        val menuMask = Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx
+        CanvasShortcuts.all(SystemInfo.isMac).forEach { shortcut ->
+            DumbAwareAction.create {
+                val cefBrowser = browser?.getCefBrowser() ?: return@create
+                cefBrowser.executeJavaScript(shortcut.replayScript(SystemInfo.isMac), cefBrowser.url, 0)
+            }.registerCustomShortcutSet(CustomShortcutSet(shortcut.keyStroke(menuMask)), component)
         }
     }
 
