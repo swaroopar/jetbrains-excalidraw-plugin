@@ -11,6 +11,9 @@ import java.awt.BorderLayout
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JButton
+import javax.swing.JComboBox
+import javax.swing.JLabel
+import java.awt.FlowLayout
 
 /**
  * IDE settings panel for the Excalidraw plugin, shown under
@@ -66,6 +69,15 @@ class ExcalidrawSettingsConfigurable : Configurable {
      * for isModified/apply/reset logic (ADR-E7-05).
      */
     private val listModel: DefaultListModel<String> = DefaultListModel()
+
+    /**
+     * In-memory PNG save scale shown in the UI. Kept as a plain field (not read
+     * from the combo box) so tests can drive it without building Swing UI.
+     */
+    private var pngScaleModel: Int = ExcalidrawExtensionSettings.DEFAULT_PNG_SCALE
+
+    /** Combo box for the PNG save scale; null until [createComponent] runs. */
+    private var scaleCombo: JComboBox<String>? = null
 
     /**
      * Swing panel reference — created lazily in [createComponent], nulled in
@@ -131,9 +143,22 @@ class ExcalidrawSettingsConfigurable : Configurable {
             add(removeButton)
         }
 
-        val built = JPanel(BorderLayout(8, 0)).apply {
+        val combo = JComboBox(ExcalidrawExtensionSettings.PNG_SCALES.map { "${it}x" }.toTypedArray())
+        combo.addActionListener {
+            pngScaleModel = ExcalidrawExtensionSettings.PNG_SCALES[combo.selectedIndex.coerceAtLeast(0)]
+        }
+        scaleCombo = combo
+
+        val scalePanel = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4)).apply {
+            add(JLabel("PNG save scale:"))
+            add(combo)
+            add(JLabel("Higher is sharper on high-DPI screens, but makes larger files."))
+        }
+
+        val built = JPanel(BorderLayout(8, 8)).apply {
             add(scrollPane, BorderLayout.CENTER)
             add(buttonBox, BorderLayout.EAST)
+            add(scalePanel, BorderLayout.SOUTH)
         }
 
         panel = built
@@ -147,9 +172,11 @@ class ExcalidrawSettingsConfigurable : Configurable {
      * Comparison is order-sensitive (the service preserves insertion order).
      */
     override fun isModified(): Boolean {
-        val serviceList = settingsProvider()?.getExtensions() ?: emptyList()
+        val svc = settingsProvider()
+        val serviceList = svc?.getExtensions() ?: emptyList()
+        val serviceScale = svc?.getPngExportScale() ?: ExcalidrawExtensionSettings.DEFAULT_PNG_SCALE
         val uiList = listModel.elements().toList()
-        return uiList != serviceList
+        return uiList != serviceList || pngScaleModel != serviceScale
     }
 
     /**
@@ -164,6 +191,7 @@ class ExcalidrawSettingsConfigurable : Configurable {
         val newList = listModel.elements().toList()
         val newState = ExcalidrawExtensionSettings.State()
         newState.extensions = newList.toMutableList()
+        newState.pngExportScale = pngScaleModel
         svc.loadState(newState)
     }
 
@@ -173,12 +201,16 @@ class ExcalidrawSettingsConfigurable : Configurable {
      */
     override fun reset() {
         listModel.clear()
-        settingsProvider()?.getExtensions()?.forEach { listModel.addElement(it) }
+        val svc = settingsProvider()
+        svc?.getExtensions()?.forEach { listModel.addElement(it) }
+        pngScaleModel = svc?.getPngExportScale() ?: ExcalidrawExtensionSettings.DEFAULT_PNG_SCALE
+        scaleCombo?.selectedIndex = ExcalidrawExtensionSettings.PNG_SCALES.indexOf(pngScaleModel).coerceAtLeast(0)
     }
 
     /** Nulls the panel reference to allow Swing resources to be collected. */
     override fun disposeUIResources() {
         panel = null
+        scaleCombo = null
     }
 
     // -------------------------------------------------------------------------
@@ -197,6 +229,11 @@ class ExcalidrawSettingsConfigurable : Configurable {
         if (normalized.isNotEmpty() && !listModel.contains(normalized)) {
             listModel.addElement(normalized)
         }
+    }
+
+    /** Sets the in-memory PNG save scale, as picking it in the combo box would. */
+    internal fun setPngScaleInModel(scale: Int) {
+        pngScaleModel = ExcalidrawExtensionSettings.clampPngScale(scale)
     }
 
     // -------------------------------------------------------------------------

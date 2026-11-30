@@ -73,4 +73,27 @@ class ExcalidrawExtensionSettingsTest {
         assertEquals(original.getExtensions(), restored.getExtensions(),
             "loadState must reproduce the same extension list as the original")
     }
+
+    @Test
+    fun `png export scale defaults to 1x`() {
+        assertEquals(1, ExcalidrawExtensionSettings().getPngExportScale())
+    }
+
+    @Test
+    fun `png export scale is clamped to the offered range`() {
+        val settings = ExcalidrawExtensionSettings()
+        settings.setPngExportScale(10)
+        assertEquals(3, settings.getPngExportScale())
+        settings.setPngExportScale(0)
+        assertEquals(1, settings.getPngExportScale())
+    }
+
+    @Test
+    fun `png export scale survives getState and loadState round trip`() {
+        val source = ExcalidrawExtensionSettings()
+        source.setPngExportScale(2)
+        val target = ExcalidrawExtensionSettings()
+        target.loadState(source.getState())
+        assertEquals(2, target.getPngExportScale())
+    }
 }

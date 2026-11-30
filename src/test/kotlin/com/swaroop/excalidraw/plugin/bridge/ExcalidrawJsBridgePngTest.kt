@@ -184,4 +184,14 @@ class ExcalidrawJsBridgePngTest {
         assertTrue(injectedJs.isEmpty(), "requestPngExtract must not inject after dispose")
         assertEquals(0, callCount, "pngExtracted callback must never be called after dispose")
     }
+
+    @Test
+    fun `requestPngExport passes the scale as a number argument`() {
+        val injectedJs = mutableListOf<String>()
+        val bridge = ExcalidrawJsBridge.createForTest(injector = { js -> injectedJs.add(js) })
+
+        bridge.requestPngExport("""{"type":"excalidraw","elements":[]}""", 2)
+
+        assertTrue(injectedJs.last().endsWith(", 2);"), "scale must be the last JS argument: ${injectedJs.last()}")
+    }
 }

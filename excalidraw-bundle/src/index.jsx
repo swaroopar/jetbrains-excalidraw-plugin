@@ -361,7 +361,7 @@ function App() {
     };
 
     /**
-     * window.__excalidrawExportPng__(sceneJson) — Kotlin->JS PNG-export channel.
+     * window.__excalidrawExportPng__(sceneJson, scale) — Kotlin->JS PNG-export channel.
      *
      * Receives a scene JSON string, parses it, and delegates to renderPngBase64
      * (shared with window.__excalidrawExport__'s "png" branch) with
@@ -373,7 +373,7 @@ function App() {
      * - No window.__bridge, no remote fetch, no string-concatenation for code.
      * - Error paths are caught and reported via sendToKotlin, no crash.
      */
-    window.__excalidrawExportPng__ = function (sceneJson) {
+    window.__excalidrawExportPng__ = function (sceneJson, scale) {
       var api = excalidrawAPIRef.current;
       if (!api) {
         return;
@@ -389,7 +389,10 @@ function App() {
         // is embedded into the PNG only when the flag lives here; without it the saved
         // .excalidraw.png carries no scene and re-opens as a blank canvas.
         var appState = Object.assign({}, scene.appState || {}, { exportEmbedScene: true });
-        renderPngBase64(elements, appState, scene.files || {}, 1).then(function (base64) {
+        // scale comes from the plugin settings (1x, 2x or 3x). Fall back to 1x for
+        // anything unexpected so a bad value never produces a huge image.
+        var pngScale = (typeof scale === "number" && scale >= 1 && scale <= 3) ? scale : 1;
+        renderPngBase64(elements, appState, scene.files || {}, pngScale).then(function (base64) {
           sendToKotlin(JSON.stringify({ type: "pngExported", base64Png: base64 }));
         }).catch(function (e) {
           sendToKotlin(JSON.stringify({

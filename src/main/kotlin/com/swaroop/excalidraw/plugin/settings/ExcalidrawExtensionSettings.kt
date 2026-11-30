@@ -38,6 +38,12 @@ class ExcalidrawExtensionSettings : PersistentStateComponent<ExcalidrawExtension
      */
     class State {
         var extensions: MutableList<String> = ExcalidrawFileMatcher.DEFAULT_EXTENSIONS.toMutableList()
+
+        /**
+         * Pixel scale used when saving `.excalidraw.png` files (1x, 2x or 3x).
+         * Higher values look sharper on high-DPI screens but make larger files.
+         */
+        var pngExportScale: Int = DEFAULT_PNG_SCALE
     }
 
     private var state: State = State()
@@ -52,7 +58,10 @@ class ExcalidrawExtensionSettings : PersistentStateComponent<ExcalidrawExtension
         val normalized = incoming.extensions
             .mapNotNull { normalize(it).ifEmpty { null } }
             .distinct()
-        state = State().also { it.extensions = normalized.toMutableList() }
+        state = State().also {
+            it.extensions = normalized.toMutableList()
+            it.pngExportScale = clampPngScale(incoming.pngExportScale)
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -99,11 +108,28 @@ class ExcalidrawExtensionSettings : PersistentStateComponent<ExcalidrawExtension
         state.extensions = normalized.toMutableList()
     }
 
+    /** Returns the pixel scale used when saving `.excalidraw.png` files. */
+    fun getPngExportScale(): Int = state.pngExportScale
+
+    /** Sets the PNG save scale. Values outside [PNG_SCALES] are clamped into range. */
+    fun setPngExportScale(scale: Int) {
+        state.pngExportScale = clampPngScale(scale)
+    }
+
     // -----------------------------------------------------------------------
     // Companion
     // -----------------------------------------------------------------------
 
     companion object {
+        /** Default PNG save scale. 1x keeps the original behavior. */
+        const val DEFAULT_PNG_SCALE: Int = 1
+
+        /** PNG save scales offered in the settings panel. */
+        val PNG_SCALES: List<Int> = listOf(1, 2, 3)
+
+        internal fun clampPngScale(scale: Int): Int =
+            scale.coerceIn(PNG_SCALES.first(), PNG_SCALES.last())
+
         /**
          * Returns the application-level service instance.
          *

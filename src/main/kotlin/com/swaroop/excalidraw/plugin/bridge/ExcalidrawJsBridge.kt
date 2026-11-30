@@ -372,9 +372,10 @@ class ExcalidrawJsBridge private constructor(
      * After [dispose] this is a no-op.
      *
      * @param sceneJson The Excalidraw scene JSON to embed in the PNG.
+     * @param scale     Pixel scale of the rendered PNG (1 = original size).
      */
-    fun requestPngExport(sceneJson: String) {
-        callJsFunction(EXPORT_PNG_FN, sceneJson)
+    fun requestPngExport(sceneJson: String, scale: Int = 1) {
+        callJsFunction(EXPORT_PNG_FN, sceneJson, scale)
     }
 
     /**
