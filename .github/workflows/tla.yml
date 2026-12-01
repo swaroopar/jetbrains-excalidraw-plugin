@@ -1,0 +1,61 @@
+name: TLA+ model check
+
+# Model-checks the TLA+ specs in specs/tla with TLC (specs/tla/check.sh).
+# Every property must hold for the design as implemented (Fixed = TRUE); the
+# job fails otherwise. The "before the fix" runs (Fixed = FALSE) are expected
+# to show violations and only document the bugs the models found.
+#
+# The models describe the design, not the code, so this runs only when the
+# specs (or this workflow) change. All models together take under a minute.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'specs/tla/**'
+      - '.github/workflows/tla.yml'
+  pull_request:
+    paths:
+      - 'specs/tla/**'
+      - '.github/workflows/tla.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Latest stable TLA+ tools release; pinned by version and checksum.
+  TLA_TOOLS_VERSION: v1.7.4
+  TLA_TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+jobs:
+  tlc:
+    name: tlc
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download tla2tools.jar
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" \
+            "https://github.com/tlaplus/tlaplus/releases/download/${TLA_TOOLS_VERSION}/tla2tools.jar"
+          echo "${TLA_TOOLS_SHA256}  $RUNNER_TEMP/tla2tools.jar" | sha256sum --check
+
+      - name: Model-check all specs
+        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" bash specs/tla/check.sh
+
+      # Counterexample traces for any violated property (incl. the expected
+      # "before the fix" ones), for debugging a failing run.
+      - name: Upload TLC traces
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tlc-traces
+          path: specs/tla/trace-*.txt
+          if-no-files-found: ignore
