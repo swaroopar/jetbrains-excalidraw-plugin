@@ -192,7 +192,7 @@ jobs:
                 comment for this run.
           show_full_output: true
           claude_args: |
-            --model claude-opus-4-8
+            --model claude-sonnet-5-5
             --max-turns 60
             --allowedTools "Skill,Read,Grep,Glob,Bash"
 
