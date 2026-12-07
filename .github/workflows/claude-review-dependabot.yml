@@ -110,7 +110,7 @@ jobs:
             dependencies look good.
           show_full_output: true
           claude_args: |
-            --model claude-opus-4-8
+            --model claude-sonnet-5-5
             --max-turns 30
             --allowedTools "Skill,Read,Grep,Glob,Bash"
 

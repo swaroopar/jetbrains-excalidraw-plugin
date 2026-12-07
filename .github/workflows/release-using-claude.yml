@@ -93,7 +93,7 @@ jobs:
             only job is to write RELEASE_VERSION.txt and CHANGELOG.md.
           show_full_output: true
           claude_args: |
-            --model claude-opus-4-8
+            --model claude-sonnet-5-5
             --max-turns 75
             --allowedTools "Skill,Read,Write,Edit,Glob,Grep,Bash"
 

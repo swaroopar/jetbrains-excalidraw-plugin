@@ -201,7 +201,7 @@ jobs:
             visible in the job's own logs if it fails.
           show_full_output: true
           claude_args: |
-            --model claude-opus-4-8
+            --model claude-sonnet-5-5
             --max-turns 75
             --allowedTools "Skill,Read,Edit,MultiEdit,Write,Glob,Grep,Bash"
 
